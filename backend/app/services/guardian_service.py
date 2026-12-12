@@ -111,6 +111,18 @@ class GuardianService:
             status="active",
             enrolled_at=now_str,
         )
+        from synthetic_data.demo_histories import DEMO_PAYER_PROFILES
+        for spec in DEMO_PAYER_PROFILES.values():
+            if spec.enroll_default_guardian:
+                self._enrollments[spec.user_id] = EnrollmentRecord(
+                    enrollment_id=uuid4(),
+                    payer_id=spec.user_id,
+                    guardian_id=SYNTHETIC_GUARDIAN_ID,
+                    relationship="family",
+                    notification_channel="in_app",
+                    status="active",
+                    enrolled_at=now_str,
+                )
 
     def reset_for_testing(self) -> None:
         """Reset repository to default seeded state for isolated test execution."""
