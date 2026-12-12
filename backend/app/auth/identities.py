@@ -20,6 +20,14 @@ from uuid import UUID, uuid4
 from app.config import Settings, load_settings
 from app.models.roles import UserRole
 from app.services.payment_guards import TrustedActorContext
+from synthetic_data.demo_histories import (
+    DEMO_COLD_START_PAYER_ID,
+    DEMO_ORDINARY_PERSONAL_PAYER_ID,
+    DEMO_PAYER_PROFILES,
+    DEMO_SALARIED_PAYER_ID,
+    DEMO_SMALL_BUSINESS_PAYER_ID,
+    DEMO_STUDENT_PAYER_ID,
+)
 
 # Canonical synthetic user IDs for local testing and demonstration
 SYNTHETIC_PAYER_ID = UUID("00000000-0000-0000-0000-000000000001")
@@ -34,6 +42,11 @@ SYNTHETIC_GUARDIAN_TOKEN = "demo-token-guardian"
 SYNTHETIC_ANALYST_TOKEN = "demo-token-analyst"
 SYNTHETIC_ADMIN_TOKEN = "demo-token-admin"
 SYNTHETIC_OTHER_PAYER_TOKEN = "demo-token-other-payer"
+DEMO_STUDENT_PAYER_TOKEN = DEMO_PAYER_PROFILES["student"].token
+DEMO_SALARIED_PAYER_TOKEN = DEMO_PAYER_PROFILES["salaried"].token
+DEMO_SMALL_BUSINESS_PAYER_TOKEN = DEMO_PAYER_PROFILES["small_business"].token
+DEMO_ORDINARY_PERSONAL_PAYER_TOKEN = DEMO_PAYER_PROFILES["ordinary_personal"].token
+DEMO_COLD_START_PAYER_TOKEN = DEMO_PAYER_PROFILES["cold_start"].token
 
 # Canonical synthetic actor contexts with immutable role grants
 SYNTHETIC_PAYER = TrustedActorContext(
@@ -61,6 +74,27 @@ SYNTHETIC_OTHER_PAYER = TrustedActorContext(
     roles=frozenset({UserRole.PAYER}),
 )
 
+DEMO_STUDENT_PAYER = TrustedActorContext(
+    user_id=DEMO_STUDENT_PAYER_ID,
+    roles=frozenset({UserRole.PAYER}),
+)
+DEMO_SALARIED_PAYER = TrustedActorContext(
+    user_id=DEMO_SALARIED_PAYER_ID,
+    roles=frozenset({UserRole.PAYER}),
+)
+DEMO_SMALL_BUSINESS_PAYER = TrustedActorContext(
+    user_id=DEMO_SMALL_BUSINESS_PAYER_ID,
+    roles=frozenset({UserRole.PAYER}),
+)
+DEMO_ORDINARY_PERSONAL_PAYER = TrustedActorContext(
+    user_id=DEMO_ORDINARY_PERSONAL_PAYER_ID,
+    roles=frozenset({UserRole.PAYER}),
+)
+DEMO_COLD_START_PAYER = TrustedActorContext(
+    user_id=DEMO_COLD_START_PAYER_ID,
+    roles=frozenset({UserRole.PAYER}),
+)
+
 # Immutable registry of prototype demo tokens to synthetic actor contexts
 DEMO_TOKEN_REGISTRY: MappingProxyType[str, TrustedActorContext] = MappingProxyType({
     # Kebab-case variants
@@ -69,17 +103,32 @@ DEMO_TOKEN_REGISTRY: MappingProxyType[str, TrustedActorContext] = MappingProxyTy
     "demo-token-analyst": SYNTHETIC_ANALYST,
     "demo-token-admin": SYNTHETIC_ADMIN,
     "demo-token-other-payer": SYNTHETIC_OTHER_PAYER,
+    "demo-token-payer-student": DEMO_STUDENT_PAYER,
+    "demo-token-payer-salaried": DEMO_SALARIED_PAYER,
+    "demo-token-payer-business": DEMO_SMALL_BUSINESS_PAYER,
+    "demo-token-payer-personal": DEMO_ORDINARY_PERSONAL_PAYER,
+    "demo-token-payer-coldstart": DEMO_COLD_START_PAYER,
     # Snake_case variants
     "demo_token_payer": SYNTHETIC_PAYER,
     "demo_token_guardian": SYNTHETIC_GUARDIAN,
     "demo_token_analyst": SYNTHETIC_ANALYST,
     "demo_token_admin": SYNTHETIC_ADMIN,
     "demo_token_other_payer": SYNTHETIC_OTHER_PAYER,
+    "demo_token_payer_student": DEMO_STUDENT_PAYER,
+    "demo_token_payer_salaried": DEMO_SALARIED_PAYER,
+    "demo_token_payer_business": DEMO_SMALL_BUSINESS_PAYER,
+    "demo_token_payer_personal": DEMO_ORDINARY_PERSONAL_PAYER,
+    "demo_token_payer_coldstart": DEMO_COLD_START_PAYER,
 })
 
 # Authoritative server-side synthetic guardian enrollment mapping (payer_id -> enrolled guardian_id)
 SYNTHETIC_GUARDIAN_ENROLLMENTS: MappingProxyType[UUID, UUID] = MappingProxyType({
     SYNTHETIC_PAYER_ID: SYNTHETIC_GUARDIAN_ID,
+    DEMO_STUDENT_PAYER_ID: SYNTHETIC_GUARDIAN_ID,
+    DEMO_SALARIED_PAYER_ID: SYNTHETIC_GUARDIAN_ID,
+    DEMO_SMALL_BUSINESS_PAYER_ID: SYNTHETIC_GUARDIAN_ID,
+    DEMO_ORDINARY_PERSONAL_PAYER_ID: SYNTHETIC_GUARDIAN_ID,
+    DEMO_COLD_START_PAYER_ID: SYNTHETIC_GUARDIAN_ID,
 })
 
 
@@ -173,7 +222,17 @@ def resolve_synthetic_token(
 class SyntheticDemoIdentity:
     """Immutable metadata describing a known authorized synthetic demo identity."""
 
-    __slots__ = ("actor", "token", "name", "contact", "aliases", "threshold_paise", "is_admin")
+    __slots__ = (
+        "actor",
+        "token",
+        "name",
+        "contact",
+        "aliases",
+        "threshold_paise",
+        "is_admin",
+        "category",
+        "profile_key",
+    )
 
     def __init__(
         self,
@@ -184,6 +243,8 @@ class SyntheticDemoIdentity:
         aliases: tuple[str, ...],
         threshold_paise: int | None = None,
         is_admin: bool = False,
+        category: str = "personal",
+        profile_key: str | None = None,
     ) -> None:
         self.actor = actor
         self.token = token
@@ -192,6 +253,8 @@ class SyntheticDemoIdentity:
         self.aliases = aliases
         self.threshold_paise = threshold_paise
         self.is_admin = is_admin
+        self.category = category
+        self.profile_key = profile_key
 
 
 SYNTHETIC_DEMO_IDENTITIES: tuple[SyntheticDemoIdentity, ...] = (
@@ -202,6 +265,56 @@ SYNTHETIC_DEMO_IDENTITIES: tuple[SyntheticDemoIdentity, ...] = (
         contact="asha@pauseguard.test",
         aliases=("asha@pauseguard.test", "+919876543210", "9876543210", "demo-payer", "primary"),
         threshold_paise=5500000,
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_STUDENT_PAYER,
+        token=DEMO_STUDENT_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["student"].display_name,
+        contact=DEMO_PAYER_PROFILES["student"].contact,
+        aliases=DEMO_PAYER_PROFILES["student"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["student"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["student"].account_profile_type,
+        profile_key="student",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_SALARIED_PAYER,
+        token=DEMO_SALARIED_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["salaried"].display_name,
+        contact=DEMO_PAYER_PROFILES["salaried"].contact,
+        aliases=DEMO_PAYER_PROFILES["salaried"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["salaried"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["salaried"].account_profile_type,
+        profile_key="salaried",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_SMALL_BUSINESS_PAYER,
+        token=DEMO_SMALL_BUSINESS_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["small_business"].display_name,
+        contact=DEMO_PAYER_PROFILES["small_business"].contact,
+        aliases=DEMO_PAYER_PROFILES["small_business"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["small_business"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["small_business"].account_profile_type,
+        profile_key="small_business",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_ORDINARY_PERSONAL_PAYER,
+        token=DEMO_ORDINARY_PERSONAL_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["ordinary_personal"].display_name,
+        contact=DEMO_PAYER_PROFILES["ordinary_personal"].contact,
+        aliases=DEMO_PAYER_PROFILES["ordinary_personal"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["ordinary_personal"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["ordinary_personal"].account_profile_type,
+        profile_key="ordinary_personal",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_COLD_START_PAYER,
+        token=DEMO_COLD_START_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["cold_start"].display_name,
+        contact=DEMO_PAYER_PROFILES["cold_start"].contact,
+        aliases=DEMO_PAYER_PROFILES["cold_start"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["cold_start"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["cold_start"].account_profile_type,
+        profile_key="cold_start",
     ),
     SyntheticDemoIdentity(
         actor=SYNTHETIC_GUARDIAN,

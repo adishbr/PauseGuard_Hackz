@@ -114,6 +114,9 @@ class PaymentRecord:
     parent_payment_id: Optional[str] = None
     step_up_verified_at: Optional[str] = None
     reason_codes: Optional[list[str]] = None
+    risk_score: int = 0
+    is_synthetic: bool = True
+    provenance: str = "live_mock_session"
 
 
 DEFAULT_MOCK_BALANCE_PAISE = 100000000  # ₹1,000,000 default mock balance
@@ -123,30 +126,79 @@ class PaymentService:
     """Thread-safe in-memory repository and state transition orchestrator for V2 payments."""
 
     def __init__(self) -> None:
+        from synthetic_data.demo_histories import DEMO_PROFILE_USER_IDS
+
         self._lock = threading.RLock()
         self._payments: Dict[str, PaymentRecord] = {}
         self._idempotency_index: Dict[tuple[UUID, str], str] = {}
         self._safe_lock_states: Dict[UUID, bool] = {
             SYNTHETIC_PAYER_ID: False,
             SYNTHETIC_OTHER_PAYER_ID: False,
+            **{uid: False for uid in DEMO_PROFILE_USER_IDS},
         }
         self._accounts: Dict[UUID, int] = {}
         self._ledger_entries: list[dict] = []
         self._confirm_idempotency_map: Dict[tuple[str, str], PaymentConfirmResponse] = {}
         self._appeals: Dict[UUID, dict[str, Any]] = {}
+        self._payer_metadata: Dict[UUID, Any] = {}
+        self._network_edges: tuple[Any, ...] = ()
 
     def reset_for_testing(self) -> None:
         """Reset repository state for isolated test execution."""
+        from synthetic_data.demo_histories import DEMO_PROFILE_USER_IDS
+
         with self._lock:
             self._payments.clear()
             self._idempotency_index.clear()
             self._safe_lock_states.clear()
             self._safe_lock_states[SYNTHETIC_PAYER_ID] = False
             self._safe_lock_states[SYNTHETIC_OTHER_PAYER_ID] = False
+            for uid in DEMO_PROFILE_USER_IDS:
+                self._safe_lock_states[uid] = False
             self._accounts.clear()
             self._ledger_entries.clear()
             self._confirm_idempotency_map.clear()
             self._appeals.clear()
+            self._payer_metadata.clear()
+            self._network_edges = ()
+            if hasattr(self, "_audit_chain"):
+                delattr(self, "_audit_chain")
+
+    def set_payer_policy_metadata(self, payer_id: UUID, metadata: Any) -> None:
+        """Store server-authoritative payer policy metadata."""
+        with self._lock:
+            self._payer_metadata[payer_id] = metadata
+
+    def get_payer_policy_metadata(self, payer_id: UUID) -> Any:
+        """Retrieve server-authoritative payer policy metadata if registered."""
+        with self._lock:
+            return self._payer_metadata.get(payer_id)
+
+    def set_network_edges(self, edges: tuple[Any, ...]) -> None:
+        """Store synthetic payment-network edges for graph-proximity evaluation."""
+        with self._lock:
+            self._network_edges = tuple(edges)
+
+    def get_network_edges(self) -> tuple[Any, ...]:
+        """Return stored synthetic payment-network edges."""
+        with self._lock:
+            return self._network_edges
+
+    def get_payment_reason_codes(self, actor: TrustedActorContext, payment_id: str) -> list[str]:
+        """Return policy reason codes for a payment strictly when caller holds full view access."""
+        with self._lock:
+            record = self._payments.get(payment_id)
+            if record is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+            codes = list(record.reason_codes or [])
+        view_level = authorize_payment_view_level(
+            actor,
+            payer_id=record.payer_id,
+            assigned_guardian_id=record.assigned_guardian_id,
+        )
+        if view_level == "full":
+            return codes
+        return []
 
     def ensure_user_initialized(
         self,
@@ -245,13 +297,39 @@ class PaymentService:
                     detail="Payment rejected: Safe-Lock is currently engaged",
                 )
             safe_lock_locked = False
+            from app.services.history_context import (
+                evaluate_advisory_with_history,
+                extract_payer_history_context,
+            )
+
+            hist_ctx = extract_payer_history_context(
+                self,
+                actor.user_id,
+                beneficiary_id=request.beneficiary_id,
+                current_amount_paise=request.amount_paise,
+                evaluation_time=now,
+            )
+            effective_advisory = advisory_signals
+            if effective_advisory is None and tier is None:
+                effective_advisory = evaluate_advisory_with_history(
+                    self,
+                    payment_id=f"pre_{request.idempotency_key[:32]}",
+                    payer_id=actor.user_id,
+                    beneficiary_id=request.beneficiary_id,
+                    amount_paise=request.amount_paise,
+                    evaluation_time=now,
+                )
+
             policy_res = evaluate_payment_policy(
                 payer_id=actor.user_id,
                 amount_paise=request.amount_paise,
                 beneficiary_id=request.beneficiary_id,
                 purpose=request.purpose,
+                profile_type=hist_ctx.payer_metadata.profile_type,
+                notification_preference_paise=hist_ctx.payer_metadata.notification_preference_paise,
                 is_safe_locked=safe_lock_locked,
-                advisory_signals=advisory_signals,
+                is_new_beneficiary=hist_ctx.is_new_beneficiary,
+                advisory_signals=effective_advisory,
             )
 
             if tier is not None:
@@ -298,10 +376,25 @@ class PaymentService:
                 assigned_guardian_id=assigned_guardian,
                 created_at=now.isoformat(),
                 version=1,
+                reason_codes=list(policy_res.reason_codes),
+                risk_score=policy_res.risk_score,
+                is_synthetic=True,
+                provenance="live_mock_session",
             )
 
             self._payments[payment_id] = record
             self._idempotency_index[key] = payment_id
+            self.get_audit_chain().append(
+                "PAYMENT_CREATED",
+                {
+                    "payment_id": record.id,
+                    "payer_id": str(record.payer_id),
+                    "amount_paise": record.amount_paise,
+                    "tier": record.tier,
+                    "status": record.status.value,
+                    "is_synthetic": True,
+                },
+            )
 
             return FullPaymentView(
                 id=record.id,
@@ -603,6 +696,16 @@ class PaymentService:
             record.status = PaymentStatus.EXECUTED
             record.version += 1
             record.confirmed_at = now_str
+            self.get_audit_chain().append(
+                "PAYMENT_EXECUTED",
+                {
+                    "payment_id": record.id,
+                    "payer_id": str(record.payer_id),
+                    "amount_paise": record.amount_paise,
+                    "new_balance_paise": self._accounts[record.payer_id],
+                    "is_synthetic": True,
+                },
+            )
 
             response = PaymentConfirmResponse(
                 payment_id=record.id,
@@ -759,12 +862,19 @@ class PaymentService:
         )
 
         with self._lock:
+            init_event_type = (
+                "SYNTHETIC_HISTORY_IMPORTED"
+                if record.provenance == "synthetic_90d_history_seed"
+                else "PAYMENT_CREATED"
+            )
             events = [
                 {
-                    "event_type": "PAYMENT_CREATED",
+                    "event_type": init_event_type,
                     "payment_id": record.id,
                     "status": record.status.value,
                     "timestamp": record.created_at,
+                    "is_synthetic": record.is_synthetic,
+                    "provenance": record.provenance,
                 }
             ]
             if record.decision_recorded_at:
@@ -793,6 +903,7 @@ class PaymentService:
                 for ev in events:
                     ev.pop("amount_paise", None)
                     ev.pop("purpose", None)
+                    ev.pop("provenance", None)
             return events
 
     def get_guardian_pending_reviews(

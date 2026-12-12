@@ -2,13 +2,16 @@
 
 Provides:
 - GET /profile: Server-resolved profile of authenticated caller.
-- POST /demo/session: Local demo authentication bridge issuing synthetic demo bearer tokens.
+- POST /demo/session: Local demo authentication bridge issuing synthetic demo bearer tokens
+  (and idempotently provisioning 90-day histories for designated demo payer profiles).
 - GET /demo/session: Inspect active local demo session.
+- DELETE /demo/session: Terminate active local demo session.
 """
 
+from collections.abc import Callable
 import ipaddress
 import time
-from typing import Annotated
+from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.auth.dependencies import get_current_actor
@@ -28,24 +31,16 @@ from app.auth.schemas import (
 from app.config import Settings, load_settings
 from app.models.roles import UserRole
 from app.services.payment_guards import TrustedActorContext
+from synthetic_data.demo_histories import DEMO_PAYER_PROFILES
 
 router = APIRouter(prefix="/api/v2", tags=["auth"])
 
 
 def is_loopback_client(request: Request) -> bool:
-    """Determine whether the incoming request originated from a loopback address.
-
-    Restricts local demo session token issuance strictly to localhost / loopback callers.
-    Accepts:
-    - 127.0.0.1, ::1 (IPv4 / IPv6 loopback)
-    - "localhost"
-    - "testclient" (FastAPI / Starlette test client)
-    Rejects any non-loopback host or untrusted forwarded client.
-    """
+    """Determine whether the incoming request originated from a loopback address."""
     if not request.client:
         return False
 
-    # Check forwarded headers first; if any non-loopback address is present, reject
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         for part in forwarded.split(","):
@@ -69,15 +64,7 @@ def is_loopback_client(request: Request) -> bool:
 
 
 def assert_demo_session_allowed(request: Request) -> Settings:
-    """Enforce security invariants for local demo session endpoint.
-
-    SECURITY INVARIANTS:
-    1. Disabled by default: Requires explicit PAUSEGUARD_ALLOW_DEMO_AUTH=true.
-    2. Environment restriction: Strictly local or test environment only.
-    3. Mode restriction: Strictly mock mode only.
-    4. Loopback restriction: Strictly loopback caller only.
-    5. Fails closed with HTTP 403 Forbidden on any violation.
-    """
+    """Enforce security invariants for local demo session endpoint."""
     settings = getattr(request.app.state, "settings", None)
     if settings is None:
         try:
@@ -103,19 +90,44 @@ def assert_demo_session_allowed(request: Request) -> Settings:
     return settings
 
 
+def _run_with_engine(request: Request, fn: Callable[[Any], Any]) -> Any:
+    """Execute `fn(engine)` against DurablePaymentEngine if `session_factory` exists, else PaymentService."""
+    session_factory = getattr(request.app.state, "session_factory", None)
+    if session_factory is not None:
+        from app.services.durable_payment_engine import DurablePaymentEngine
+
+        session = session_factory()
+        try:
+            res = fn(DurablePaymentEngine(session))
+            session.commit()
+            return res
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    from app.services.payment_service import get_payment_service
+
+    return fn(get_payment_service())
+
+
 @router.get("/profile", response_model=ActorProfileResponse)
 def get_actor_profile(
+    request: Request,
     actor: Annotated[TrustedActorContext, Depends(get_current_actor)],
 ) -> ActorProfileResponse:
-    """Return the authenticated actor's server-resolved profile.
+    """Return the authenticated actor's server-resolved profile."""
+    from app.services.history_context import resolve_authoritative_payer_metadata
 
-    Roles and permissions are retrieved strictly from the server's trusted
-    identity context, never from client-supplied claims or headers.
-    """
+    pref_paise = _run_with_engine(
+        request,
+        lambda eng: resolve_authoritative_payer_metadata(eng, actor.user_id).notification_preference_paise,
+    )
     return ActorProfileResponse(
         user_id=actor.user_id,
         roles=sorted(list(actor.roles), key=lambda r: r.value),
-        notification_preference_paise=None,
+        notification_preference_paise=pref_paise,
     )
 
 
@@ -124,26 +136,15 @@ def create_demo_session(
     request: Request,
     payload: DemoSessionRequest,
 ) -> DemoSessionResponse:
-    """Establish a local synthetic demo session for authorized prototype actors.
-
-    SECURITY INVARIANTS:
-    1. Disabled by default: Gated by PAUSEGUARD_ALLOW_DEMO_AUTH=true.
-    2. Strict environment check: Restricted to local/test environment in mock mode.
-    3. Loopback-only caller restriction: Rejects non-loopback requests.
-    4. Explicit synthetic identities: Rejects arbitrary unmapped contacts/emails.
-    5. Admin privilege isolation: Admin sessions require PAUSEGUARD_ALLOW_DEMO_ADMIN=true.
-    6. Does not override payment authorization: Normal payment APIs resolve roles server-side.
-    """
+    """Establish a local synthetic demo session for authorized prototype actors."""
     settings = assert_demo_session_allowed(request)
 
-    # Enforce admin privilege isolation
     if payload.role == UserRole.ADMIN and not getattr(settings, "allow_demo_admin", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: Admin demo session issuance is disabled. Set PAUSEGUARD_ALLOW_DEMO_ADMIN=true for isolated local admin testing.",
         )
 
-    # Resolve authorized synthetic demo identity
     identity = get_authorized_synthetic_identity(
         role=payload.role,
         contact=payload.contact,
@@ -155,10 +156,17 @@ def create_demo_session(
             detail="No authorized synthetic demo identity matches the requested contact",
         )
 
-    # Lifespan: 1800s (30m) default or explicit parameter (up to 86400s)
+    # Idempotently provision 90-day history only for explicitly designated demo payer profiles
+    if identity.profile_key and identity.profile_key in DEMO_PAYER_PROFILES:
+        from app.services.demo_seed_service import seed_demo_histories
+
+        _run_with_engine(
+            request,
+            lambda eng: seed_demo_histories(eng, profile_keys=[identity.profile_key]),
+        )
+
     lifespan = payload.expires_in_seconds if payload.expires_in_seconds is not None else 1800
 
-    # Create dynamic session with enforced expiration
     session_record = DEMO_SESSION_STORE.create_session(
         identity=identity,
         role=payload.role,
@@ -171,11 +179,11 @@ def create_demo_session(
         name=identity.name,
         contact=identity.contact,
         sample=True,
-        category="personal",
+        category=identity.category,
         language="en",
         large_text=False,
-        organization="",
-        recurring_supplier="",
+        organization="Kavya Textiles" if identity.profile_key == "small_business" else "",
+        recurring_supplier="ben_demo_kaveri_looms_supplier" if identity.profile_key == "small_business" else "",
         threshold_paise=identity.threshold_paise,
         notifications=True,
         quiet_start="",
@@ -201,13 +209,9 @@ def get_current_demo_session(
     request: Request,
     actor: Annotated[TrustedActorContext, Depends(get_current_actor)],
 ) -> DemoSessionResponse:
-    """Return the active local demo session for the authenticated synthetic caller.
-
-    Requires valid Bearer token and enforces loopback and demo mode security invariants.
-    """
+    """Return the active local demo session for the authenticated synthetic caller."""
     settings = assert_demo_session_allowed(request)
 
-    # Extract token from authorization header to look up active session record
     auth_header = request.headers.get("authorization", "")
     token = auth_header.removeprefix("Bearer ").strip() if auth_header.startswith("Bearer ") else ""
 
@@ -219,7 +223,6 @@ def get_current_demo_session(
             detail="No active synthetic demo session for this actor",
         )
 
-    # If actor is admin, check admin privilege isolation
     if UserRole.ADMIN in actor.roles and not getattr(settings, "allow_demo_admin", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -242,11 +245,11 @@ def get_current_demo_session(
         name=identity.name,
         contact=identity.contact,
         sample=True,
-        category="personal",
+        category=identity.category,
         language="en",
         large_text=False,
-        organization="",
-        recurring_supplier="",
+        organization="Kavya Textiles" if identity.profile_key == "small_business" else "",
+        recurring_supplier="ben_demo_kaveri_looms_supplier" if identity.profile_key == "small_business" else "",
         threshold_paise=identity.threshold_paise,
         notifications=True,
         quiet_start="",
@@ -272,10 +275,7 @@ def terminate_demo_session(
     request: Request,
     actor: Annotated[TrustedActorContext, Depends(get_current_actor)],
 ) -> DemoSessionLogoutResponse:
-    """Terminate and revoke the active local demo session.
-
-    Enforces loopback restriction and purges the session token from memory.
-    """
+    """Terminate and revoke the active local demo session."""
     assert_demo_session_allowed(request)
 
     auth_header = request.headers.get("authorization", "")
@@ -285,4 +285,3 @@ def terminate_demo_session(
         DEMO_SESSION_STORE.revoke_session(token)
 
     return DemoSessionLogoutResponse(signed_out=True)
-

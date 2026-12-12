@@ -75,18 +75,42 @@ def _schedule_post_commit_broadcast(http_request: Optional[Request], **event_kwa
 def _evaluate_payment_advisory_bounded(
     actor: TrustedActorContext,
     request: PaymentCreateRequest,
+    *,
+    engine: Optional[Any] = None,
 ) -> RiskSignals:
-    """Evaluate AI risk advisory signals outside DB locks with fail-closed timeout handling."""
+    """Evaluate AI risk advisory signals outside DB write locks with fail-closed timeout handling."""
     preview_id = f"pre_{request.idempotency_key[:32]}"
-    adv_req = AdvisoryRequest(
-        payment_id=preview_id,
-        payer_id=str(actor.user_id),
-        beneficiary_id=request.beneficiary_id,
-        amount_paise=request.amount_paise,
-        transcript_text=None,
-        transcript_consented=False,
-        scoring_config=get_default_scoring_config(),
-    )
+    try:
+        if engine is not None:
+            from app.services.history_context import build_advisory_request_from_history
+
+            adv_req, _ = build_advisory_request_from_history(
+                engine,
+                payment_id=preview_id,
+                payer_id=actor.user_id,
+                beneficiary_id=request.beneficiary_id,
+                amount_paise=request.amount_paise,
+            )
+        else:
+            adv_req = AdvisoryRequest(
+                payment_id=preview_id,
+                payer_id=str(actor.user_id),
+                beneficiary_id=request.beneficiary_id,
+                amount_paise=request.amount_paise,
+                transcript_text=None,
+                transcript_consented=False,
+                scoring_config=get_default_scoring_config(),
+            )
+    except Exception:
+        return make_degraded_advisory(
+            payment_id=preview_id,
+            payer_id=str(actor.user_id),
+            beneficiary_id=request.beneficiary_id,
+            amount_paise=request.amount_paise,
+            degraded_reasons=(DIAGNOSTIC_UNHANDLED_EXCEPTION,),
+            reason_codes=("RC_ADVISORY_SCORE_UNAVAILABLE", "RC_ADVISORY_EVALUATION_ERROR"),
+        )
+
     future = _ADVISORY_EXECUTOR.submit(evaluate_advisory, adv_req)
     try:
         adv_res = future.result(timeout=_ADVISORY_TIMEOUT_SECONDS)
@@ -228,7 +252,7 @@ def create_payment(
     If high risk / tier 3, requires an authoritative enrolled guardian and
     initiates the 30-second review countdown.
     """
-    advisory_signals = _evaluate_payment_advisory_bounded(actor, request)
+    advisory_signals = _evaluate_payment_advisory_bounded(actor, request, engine=engine)
     res = engine.create_payment(actor, request, advisory_signals=advisory_signals)
     gid = None
     if getattr(res, "assigned_guardian_id", None):
@@ -292,15 +316,23 @@ def get_payment_risk(
             requires_warning_ack=False,
             reasons=["Transaction flagged for secondary security review"],
         )
-    reasons = []
-    if view.tier == 3:
-        reasons.append("High amount or elevated risk score requires guardian review")
-    elif view.tier == 1:
-        reasons.append("Medium risk requires payer acknowledgment")
-    elif view.status == "REJECTED":
-        reasons.append("Transaction violated hard risk policy")
+    stored_codes = (
+        engine.get_payment_reason_codes(actor, payment_id)
+        if hasattr(engine, "get_payment_reason_codes")
+        else []
+    )
+    if stored_codes:
+        reasons = list(stored_codes)
     else:
-        reasons.append("Routine transaction within normal baseline")
+        reasons = []
+        if view.tier == 3:
+            reasons.append("High amount or elevated risk score requires guardian review")
+        elif view.tier == 1:
+            reasons.append("Medium risk requires payer acknowledgment")
+        elif view.status == "REJECTED":
+            reasons.append("Transaction violated hard risk policy")
+        else:
+            reasons.append("Routine transaction within normal baseline")
 
     return PaymentRiskExplanationResponse(
         payment_id=payment_id,
@@ -604,14 +636,7 @@ def retry_payment(
     engine: Annotated[Any, Depends(get_payment_engine)],
 ) -> FullPaymentView:
     """Create a safe child payment preserving parent fraud lineage after eligible failure/appeal."""
-    child_advisory_stub = PaymentCreateRequest(
-        beneficiary_id="retry_lineage_check",
-        amount_paise=100,
-        purpose=request.purpose or "retry",
-        idempotency_key=request.idempotency_key,
-    )
-    advisory_signals = _evaluate_payment_advisory_bounded(actor, child_advisory_stub)
-    res = engine.retry_payment(actor, payment_id, request, advisory_signals=advisory_signals)
+    res = engine.retry_payment(actor, payment_id, request, advisory_signals=None)
     gid = UUID(res.assigned_guardian_id) if res.assigned_guardian_id else None
     _schedule_post_commit_broadcast(
         http_request,
