@@ -223,7 +223,7 @@ export function PaymentDetails({
                   <Icon name={meta.icon} size={13} />
                   <span>{t(meta.badgeKey)}</span>
                 </span>
-                <span className="pill neutral">{t(tierLabels[payment.tier])}</span>
+                <span className={`pill ${payment.tier === 3 ? "danger" : "neutral"}`}>{t(tierLabels[payment.tier])}</span>
               </div>
               <h2 id="payment-detail-heading">{recipientName}</h2>
               <p className="history-detail-status-copy">

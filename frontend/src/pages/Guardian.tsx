@@ -117,7 +117,7 @@ export function Guardian({
               {t("safetyReviews")}
             </h2>
           </div>
-          <span className={`pill ${hasReview ? "caution" : "neutral"} header-tag`}>
+          <span className={`pill ${hasReview ? "danger" : "neutral"} header-tag`}>
             <Icon name="radar" size={14} /> {hasReview ? "Action Needed" : "Live Review Watch"}
           </span>
         </div>

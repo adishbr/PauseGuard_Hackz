@@ -1847,8 +1847,8 @@ html[data-theme="dark"] .app .reject {
   background: color-mix(in oklab, var(--surface-inset) 82%, transparent);
 }
 .app .inbox-active {
-  border-color: var(--amber-border);
-  background: var(--amber-bg);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
 }
 
 .app .inbox-icon-container {
@@ -1865,9 +1865,9 @@ html[data-theme="dark"] .app .reject {
   color: var(--art-cyan, var(--brand-accent));
 }
 .app .inbox-active .inbox-icon-container {
-  background: color-mix(in oklab, var(--amber) 20%, transparent);
-  border-color: var(--amber-border);
-  color: var(--amber);
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-ink);
 }
 
 .app .radar-ping {
@@ -3597,11 +3597,11 @@ html[data-theme="dark"] .app .reject {
 .app .risk-breakdown h3 { margin: 0; font-size: 1rem; }
 .app .risk-breakdown header span { font-weight: 700; }
 .app .risk-breakdown .risk-held {
-  background: #fff1bf;
-  color: #783600;
+  background: var(--danger-bg);
+  color: var(--danger-ink);
   padding: .23rem .65rem;
   border-radius: .75rem;
-  border: 1px solid #edb64c;
+  border: 1px solid var(--danger-border);
 }
 .app .risk-breakdown dl { margin: .7rem 0 0; }
 .app .risk-breakdown dl > div {
@@ -3612,3 +3612,8 @@ html[data-theme="dark"] .app .reject {
 .app .payer-check-in { display: flex; align-items: flex-start; gap: .7rem; line-height: 1.55; cursor: pointer; }
 .app .payer-check-in input[type=checkbox] { flex: none; width: 1.2rem; height: 1.2rem; margin-top: .15rem; }
 .app .backup-info a { color: inherit; text-decoration: underline; font-weight: 650; }
+
+.app .timeout-guidance-card.tier-three {
+  border-color: var(--danger-border);
+  background: color-mix(in oklab, var(--danger-bg) 45%, var(--surface-raised));
+}

@@ -143,12 +143,12 @@ export function TimeoutGuidanceCard({
 
   return (
     <div
-      className="timeout-guidance-card"
+      className={`timeout-guidance-card${payment.tier === 3 ? " tier-three" : ""}`}
       data-adviser-kind={guidance.adviserKind}
       aria-label={t('timeoutGuidanceEyebrow')}
     >
       <div className="timeout-guidance-top">
-        <span className="pill caution timeout-guidance-pill">
+        <span className={`pill ${payment.tier === 3 ? "danger" : "caution"} timeout-guidance-pill`}>
           <Icon name="lock" size={13} />
           <span>{t('timeoutGuidanceEyebrow')}</span>
         </span>

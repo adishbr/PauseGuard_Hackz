@@ -428,7 +428,7 @@ export function PaymentStatus({
         : status === "CANCELLED" || status === "EXPIRED"
           ? "neutral"
           : status?.startsWith("AWAITING_")
-            ? "caution"
+            ? (payment?.tier === 3 ? "danger" : "caution")
             : "mint";
   const paymentDetails =
     role === "payer" && payment && "amount_paise" in payment ? payment : undefined;
