@@ -6,10 +6,33 @@ import { createHash, randomUUID } from 'node:crypto'
 import { beneficiaries, purposes } from './scenarios.ts'
 import { defaultReviewDuration, demoReviewDurationHeader, parseReviewDuration } from './reviewPreference.ts'
 import type { ReviewDuration } from './reviewPreference.ts'
-import { terminalStatuses } from '../src/types/payment.ts'
-import type { CreatePayment, GuardianPayment, PayerPayment, Status } from '../src/types/payment.ts'
+import { paymentStatuses, terminalStatuses } from '../src/types/payment.ts'
+import type { CreatePayment, GuardianPayment, PayerPayment, Status, Tier } from '../src/types/payment.ts'
+import { DEMO_RECIPIENT_DIRECTORY, resolveRecipientDisplayName } from '../src/utils/recipients.ts'
 
 const API = '/api/v2'
+const VALID_STATUSES = new Set<string>(paymentStatuses)
+const STATUS_FILTER_GROUPS: Record<string, readonly Status[]> = {
+  PENDING: [
+    'CREATED',
+    'AWAITING_WARNING',
+    'AWAITING_STEP_UP',
+    'AWAITING_GUARDIAN',
+    'AWAITING_FALLBACK_REVIEW',
+    'READY_TO_EXECUTE',
+  ],
+  IN_PROGRESS: [
+    'CREATED',
+    'AWAITING_WARNING',
+    'AWAITING_STEP_UP',
+    'AWAITING_GUARDIAN',
+    'AWAITING_FALLBACK_REVIEW',
+    'READY_TO_EXECUTE',
+  ],
+  ON_HOLD: ['AWAITING_WARNING', 'AWAITING_STEP_UP', 'AWAITING_GUARDIAN', 'AWAITING_FALLBACK_REVIEW'],
+  STOPPED: ['REJECTED', 'CANCELLED', 'EXPIRED', 'FAILED'],
+}
+
 interface PaymentRecord {
   payment: PayerPayment
   input: CreatePayment
@@ -38,9 +61,19 @@ function hashAuditEntry(entry: Omit<MockAuditEntry, 'hash' | 'payerId'>): string
   return createHash('sha256').update(JSON.stringify(entry)).digest('hex')
 }
 
-function transition(record: PaymentRecord, status: Status) {
+function transition(record: PaymentRecord, status: Status, nowIso: string) {
   record.payment.status = status
   record.payment.version += 1
+  record.payment.updated_at = nowIso
+  if (status === 'EXECUTED') {
+    record.payment.confirmed_at = nowIso
+    record.payment.debited_amount_paise = record.payment.amount_paise
+  } else {
+    record.payment.debited_amount_paise = 0
+  }
+  if (status === 'AWAITING_FALLBACK_REVIEW') {
+    record.payment.fallback_activated_at = nowIso
+  }
 }
 
 function guardianView(payment: PayerPayment): GuardianPayment {
@@ -53,17 +86,26 @@ function guardianView(payment: PayerPayment): GuardianPayment {
   }
 }
 
-function classify(input: CreatePayment): Pick<PayerPayment, 'status' | 'tier' | 'risk_score' | 'reason_codes'> {
-  if (input.beneficiary_id === 'recipient_flagged') {
+function classify(
+  input: CreatePayment,
+  hasPriorSettledRecipient: boolean,
+): Pick<PayerPayment, 'status' | 'tier' | 'risk_score' | 'reason_codes'> {
+  if (
+    input.beneficiary_id === 'recipient_flagged' ||
+    DEMO_RECIPIENT_DIRECTORY[input.beneficiary_id]?.category === 'flagged_entity'
+  ) {
     return { status: 'REJECTED', tier: 3, risk_score: 100, reason_codes: [] }
   }
+  const unfamiliar =
+    input.beneficiary_id === 'supplier_new' ||
+    (input.beneficiary_id !== 'merchant_familiar' && !hasPriorSettledRecipient)
   if (input.purpose === 'kyc_verification') {
     const reasons = ['RC_COERCION_PURPOSE']
-    if (input.beneficiary_id === 'supplier_new') reasons.unshift('RC_NEW_BENEFICIARY')
+    if (unfamiliar) reasons.unshift('RC_NEW_BENEFICIARY')
     if (input.amount_paise >= 5_500_000) reasons.push('RC_LARGE_DEVIATION')
     return { status: 'AWAITING_GUARDIAN', tier: 3, risk_score: 100, reason_codes: reasons }
   }
-  if (input.beneficiary_id === 'supplier_new') {
+  if (unfamiliar) {
     return { status: 'AWAITING_WARNING', tier: 1, risk_score: 30, reason_codes: ['RC_NEW_BENEFICIARY'] }
   }
   return { status: 'READY_TO_EXECUTE', tier: 0, risk_score: 5, reason_codes: [] }
@@ -73,11 +115,396 @@ function validKey(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 128
 }
 
+interface SeedSpec {
+  id: string
+  payer: string
+  beneficiary_id: string
+  amount_paise: number
+  purpose: string
+  status: Status
+  tier: Tier
+  risk_score: number
+  reason_codes: string[]
+  created_at: string
+}
+
+const STANDALONE_SEED_RECORDS: readonly SeedSpec[] = [
+  // Salaried persona (demo-salaried)
+  {
+    id: 'pg_demo_sl_0008',
+    payer: 'demo-salaried',
+    beneficiary_id: 'ben_demo_freshmart_groceries',
+    amount_paise: 184_500,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-08T14:20:00.000Z',
+  },
+  {
+    id: 'pg_demo_sl_0007',
+    payer: 'demo-salaried',
+    beneficiary_id: 'ben_demo_bescom_utility',
+    amount_paise: 245_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-05T09:15:00.000Z',
+  },
+  {
+    id: 'pg_demo_sl_0006',
+    payer: 'demo-salaried',
+    beneficiary_id: 'ben_demo_verification_desk_99',
+    amount_paise: 3_500_000,
+    purpose: 'kyc_verification',
+    status: 'CANCELLED',
+    tier: 3,
+    risk_score: 85,
+    reason_codes: ['RC_NEW_BENEFICIARY', 'RC_COERCION_PURPOSE'],
+    created_at: '2026-11-02T17:42:00.000Z',
+  },
+  {
+    id: 'pg_demo_sl_0005',
+    payer: 'demo-salaried',
+    beneficiary_id: 'ben_demo_elm_landlord',
+    amount_paise: 2_200_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 8,
+    reason_codes: [],
+    created_at: '2026-11-01T10:05:00.000Z',
+  },
+  {
+    id: 'pg_demo_sl_0004',
+    payer: 'demo-salaried',
+    beneficiary_id: 'ben_demo_fiber_net',
+    amount_paise: 119_900,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-10-24T11:30:00.000Z',
+  },
+  {
+    id: 'pg_demo_sl_0003',
+    payer: 'demo-salaried',
+    beneficiary_id: 'recipient_flagged',
+    amount_paise: 950_000,
+    purpose: 'purchase',
+    status: 'REJECTED',
+    tier: 3,
+    risk_score: 100,
+    reason_codes: ['RC_NEW_BENEFICIARY'],
+    created_at: '2026-10-18T16:10:00.000Z',
+  },
+  {
+    id: 'pg_demo_sl_0002',
+    payer: 'demo-salaried',
+    beneficiary_id: 'ben_demo_elm_landlord',
+    amount_paise: 2_200_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-10-01T10:02:00.000Z',
+  },
+  {
+    id: 'pg_demo_sl_0001',
+    payer: 'demo-salaried',
+    beneficiary_id: 'ben_demo_freshmart_groceries',
+    amount_paise: 162_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-09-20T18:45:00.000Z',
+  },
+  // Student persona (demo-student)
+  {
+    id: 'pg_demo_st_0005',
+    payer: 'demo-student',
+    beneficiary_id: 'ben_demo_cedar_cafe',
+    amount_paise: 18_500,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-08T12:15:00.000Z',
+  },
+  {
+    id: 'pg_demo_st_0004',
+    payer: 'demo-student',
+    beneficiary_id: 'ben_demo_namma_metro',
+    amount_paise: 25_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-06T08:30:00.000Z',
+  },
+  {
+    id: 'pg_demo_st_0003',
+    payer: 'demo-student',
+    beneficiary_id: 'ben_demo_campus_mess',
+    amount_paise: 12_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-03T13:05:00.000Z',
+  },
+  {
+    id: 'pg_demo_st_0002',
+    payer: 'demo-student',
+    beneficiary_id: 'ben_demo_verification_desk_99',
+    amount_paise: 450_000,
+    purpose: 'kyc_verification',
+    status: 'CANCELLED',
+    tier: 3,
+    risk_score: 90,
+    reason_codes: ['RC_NEW_BENEFICIARY', 'RC_COERCION_PURPOSE', 'RC_LARGE_DEVIATION'],
+    created_at: '2026-10-28T19:20:00.000Z',
+  },
+  {
+    id: 'pg_demo_st_0001',
+    payer: 'demo-student',
+    beneficiary_id: 'ben_demo_cedar_cafe',
+    amount_paise: 14_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-10-19T11:10:00.000Z',
+  },
+  // Small Business persona (demo-small-business)
+  {
+    id: 'pg_demo_sb_0004',
+    payer: 'demo-small-business',
+    beneficiary_id: 'ben_demo_kaveri_looms_supplier',
+    amount_paise: 3_850_000,
+    purpose: 'supplier_payment',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 10,
+    reason_codes: [],
+    created_at: '2026-11-07T15:00:00.000Z',
+  },
+  {
+    id: 'pg_demo_sb_0003',
+    payer: 'demo-small-business',
+    beneficiary_id: 'ben_demo_deccan_freight',
+    amount_paise: 640_000,
+    purpose: 'supplier_payment',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-01T11:45:00.000Z',
+  },
+  {
+    id: 'pg_demo_sb_0002',
+    payer: 'demo-small-business',
+    beneficiary_id: 'ben_demo_indigo_dyes',
+    amount_paise: 1_920_000,
+    purpose: 'supplier_payment',
+    status: 'FAILED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-10-22T16:30:00.000Z',
+  },
+  {
+    id: 'pg_demo_sb_0001',
+    payer: 'demo-small-business',
+    beneficiary_id: 'ben_demo_kaveri_looms_supplier',
+    amount_paise: 3_600_000,
+    purpose: 'supplier_payment',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-10-08T10:20:00.000Z',
+  },
+  // Ordinary Personal persona (demo-ordinary-personal)
+  {
+    id: 'pg_demo_op_0003',
+    payer: 'demo-ordinary-personal',
+    beneficiary_id: 'ben_demo_nilgiris_mart',
+    amount_paise: 94_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-07T18:10:00.000Z',
+  },
+  {
+    id: 'pg_demo_op_0002',
+    payer: 'demo-ordinary-personal',
+    beneficiary_id: 'ben_demo_udupi_darshini',
+    amount_paise: 32_500,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-02T09:05:00.000Z',
+  },
+  {
+    id: 'pg_demo_op_0001',
+    payer: 'demo-ordinary-personal',
+    beneficiary_id: 'ben_demo_family_sister',
+    amount_paise: 500_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-10-15T14:00:00.000Z',
+  },
+  // Standard sample payer (demo-payer / Asha Demo)
+  {
+    id: 'pg_demo_pr_0004',
+    payer: 'demo-payer',
+    beneficiary_id: 'merchant_familiar',
+    amount_paise: 42_500,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-08T11:20:00.000Z',
+  },
+  {
+    id: 'pg_demo_pr_0003',
+    payer: 'demo-payer',
+    beneficiary_id: 'merchant_familiar',
+    amount_paise: 28_000,
+    purpose: 'purchase',
+    status: 'EXECUTED',
+    tier: 0,
+    risk_score: 5,
+    reason_codes: [],
+    created_at: '2026-11-04T09:40:00.000Z',
+  },
+  {
+    id: 'pg_demo_pr_0002',
+    payer: 'demo-payer',
+    beneficiary_id: 'supplier_new',
+    amount_paise: 620_000,
+    purpose: 'supplier_payment',
+    status: 'CANCELLED',
+    tier: 1,
+    risk_score: 30,
+    reason_codes: ['RC_NEW_BENEFICIARY'],
+    created_at: '2026-10-29T16:15:00.000Z',
+  },
+  {
+    id: 'pg_demo_pr_0001',
+    payer: 'demo-payer',
+    beneficiary_id: 'recipient_flagged',
+    amount_paise: 850_000,
+    purpose: 'purchase',
+    status: 'REJECTED',
+    tier: 3,
+    risk_score: 100,
+    reason_codes: [],
+    created_at: '2026-10-21T13:50:00.000Z',
+  },
+]
+
+function parseStatusFilter(raw: string | null): Set<Status> | null {
+  if (!raw || !raw.trim()) return null
+  const resolved = new Set<Status>()
+  for (const part of raw.split(',')) {
+    const token = part.trim().toUpperCase()
+    if (!token) continue
+    if (Object.hasOwn(STATUS_FILTER_GROUPS, token)) {
+      for (const s of STATUS_FILTER_GROUPS[token]) resolved.add(s)
+    } else if (VALID_STATUSES.has(token)) {
+      resolved.add(token as Status)
+    } else {
+      throw new MockError(422, `Unsupported payment status filter: ${token}`)
+    }
+  }
+  return resolved.size > 0 ? resolved : null
+}
+
+function parseDateBound(raw: string | null, endOfDay: boolean, label: string): number | null {
+  if (!raw || !raw.trim()) return null
+  const text = raw.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const ms = Date.parse(`${text}T${endOfDay ? '23:59:59.999Z' : '00:00:00.000Z'}`)
+    if (!Number.isFinite(ms)) throw new MockError(422, `Invalid ${label} date.`)
+    return ms
+  }
+  const ms = Date.parse(text)
+  if (!Number.isFinite(ms)) throw new MockError(422, `Invalid ${label} timestamp.`)
+  return ms
+}
+
+function sortNewestFirst(a: PayerPayment, b: PayerPayment): number {
+  const timeA = a.created_at ? Date.parse(a.created_at) : 0
+  const timeB = b.created_at ? Date.parse(b.created_at) : 0
+  if (timeA !== timeB) return timeB - timeA
+  return b.id.localeCompare(a.id)
+}
+
 export function createMockApi(clock: () => number = Date.now) {
   const accounts = createDemoAccounts(clock)
   const payments = new Map<string, PaymentRecord>()
   const creations = new Map<string, PaymentRecord>()
   const auditLog: MockAuditEntry[] = []
+
+  for (const seed of STANDALONE_SEED_RECORDS) {
+    const confirmedIso =
+      seed.status === 'EXECUTED'
+        ? new Date(Date.parse(seed.created_at) + 12_000).toISOString()
+        : null
+    const seededPayment: PayerPayment = {
+      id: seed.id,
+      status: seed.status,
+      tier: seed.tier,
+      guardian_deadline: null,
+      amount_paise: seed.amount_paise,
+      beneficiary_id: seed.beneficiary_id,
+      beneficiary_display_name: resolveRecipientDisplayName(seed.beneficiary_id),
+      purpose: seed.purpose,
+      direction: 'SENT',
+      risk_score: seed.risk_score,
+      reason_codes: [...seed.reason_codes],
+      version: seed.status === 'EXECUTED' ? 2 : 1,
+      created_at: seed.created_at,
+      updated_at: confirmedIso ?? seed.created_at,
+      confirmed_at: confirmedIso,
+      debited_amount_paise: seed.status === 'EXECUTED' ? seed.amount_paise : 0,
+      is_synthetic: true,
+      provenance: 'synthetic_90d_history_seed',
+    }
+    payments.set(seed.id, {
+      payment: seededPayment,
+      input: {
+        beneficiary_id: seed.beneficiary_id,
+        amount_paise: seed.amount_paise,
+        purpose: seed.purpose,
+        idempotency_key: `idem_${seed.id}`,
+      },
+      payer: seed.payer,
+      guardian: null,
+    })
+  }
+
   const razorpayOrders = new Map<string, {
     id: string
     razorpay_order_id: string
@@ -138,7 +565,7 @@ export function createMockApi(clock: () => number = Date.now) {
   function expire(record: PaymentRecord) {
     const { status, guardian_deadline } = record.payment
     if (status === 'AWAITING_GUARDIAN' && (!assigned(record) || (guardian_deadline && clock() >= Date.parse(guardian_deadline)))) {
-      transition(record, 'AWAITING_FALLBACK_REVIEW')
+      transition(record, 'AWAITING_FALLBACK_REVIEW', new Date(clock()).toISOString())
       recordAudit(record, 'system', 'GUARDIAN_WINDOW_EXPIRED', status)
     }
   }
@@ -255,7 +682,7 @@ export function createMockApi(clock: () => number = Date.now) {
           }
           razorpayOrders.set(order_id, orderRecord)
           razorpayOrders.set(internal_id, orderRecord)
-          const response = {
+          const responsePayload = {
             id: internal_id,
             razorpay_order_id: order_id,
             amount_paise,
@@ -266,9 +693,9 @@ export function createMockApi(clock: () => number = Date.now) {
             created_at,
           }
           if (effectiveKey) {
-            razorpayIdempotency.set(effectiveKey, { callerId: actor.id, hash: reqHash, response })
+            razorpayIdempotency.set(effectiveKey, { callerId: actor.id, hash: reqHash, response: responsePayload })
           }
-          return response
+          return responsePayload
         }
         if (method === 'POST' && route === '/sandbox/razorpay/verify') {
           const body = await readBody(request)
@@ -320,12 +747,86 @@ export function createMockApi(clock: () => number = Date.now) {
         }
       }
 
+      if (method === 'GET' && route === '/payments') {
+        const rawLimit = Number(url.searchParams.get('limit') ?? '20')
+        const rawOffset = Number(url.searchParams.get('offset') ?? '0')
+        const limit = Math.min(Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20), 100)
+        const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0)
+
+        const qParam = url.searchParams.get('q')?.trim().toLowerCase() || null
+        const statusSet = parseStatusFilter(url.searchParams.get('status'))
+        const benParam = url.searchParams.get('beneficiary_id')?.trim() || null
+        const settledOnly = url.searchParams.get('settled_only') === 'true'
+        const beforeRaw = url.searchParams.get('before')
+        const beforeMs = beforeRaw && beforeRaw.trim() ? Date.parse(beforeRaw.trim()) : null
+        if (beforeMs !== null && !Number.isFinite(beforeMs)) {
+          throw new MockError(422, 'Invalid before timestamp.')
+        }
+        const dateFromMs = parseDateBound(url.searchParams.get('date_from'), false, 'date_from')
+        const dateToMs = parseDateBound(url.searchParams.get('date_to'), true, 'date_to')
+        if (dateFromMs !== null && dateToMs !== null && dateFromMs > dateToMs) {
+          throw new MockError(422, 'date_from cannot be after date_to.')
+        }
+        const hasPayerFilters = Boolean(
+          qParam || statusSet || benParam || settledOnly || beforeMs !== null || dateFromMs !== null || dateToMs !== null,
+        )
+
+        if (actor.role === 'payer') {
+          const matched: PayerPayment[] = []
+          for (const rec of payments.values()) {
+            if (rec.payer !== actor.id) continue
+            expire(rec)
+            const p = rec.payment
+            if (settledOnly && p.status !== 'EXECUTED') continue
+            if (statusSet && !statusSet.has(p.status)) continue
+            if (benParam && p.beneficiary_id !== benParam) continue
+            const createdMs = p.created_at ? Date.parse(p.created_at) : null
+            if (beforeMs !== null && (createdMs === null || !(createdMs < beforeMs))) continue
+            if (dateFromMs !== null && (createdMs === null || createdMs < dateFromMs)) continue
+            if (dateToMs !== null && (createdMs === null || createdMs > dateToMs)) continue
+            if (qParam) {
+              const display = resolveRecipientDisplayName(p.beneficiary_id, p.beneficiary_display_name)
+              const haystack = `${p.id} ${p.beneficiary_id} ${display} ${p.purpose}`.toLowerCase()
+              if (!haystack.includes(qParam)) continue
+            }
+            matched.push(p)
+          }
+          matched.sort(sortNewestFirst)
+          const page = matched.slice(offset, offset + limit)
+          response.setHeader('X-Total-Count', String(matched.length))
+          response.setHeader('X-Has-More', offset + page.length < matched.length ? 'true' : 'false')
+          return page
+        }
+
+        if (actor.role === 'guardian') {
+          if (hasPayerFilters) {
+            throw new MockError(403, 'Guardians cannot apply payer history filters.')
+          }
+          const assignedList: PayerPayment[] = []
+          for (const rec of payments.values()) {
+            if (rec.guardian !== actor.id || !assigned(rec)) continue
+            expire(rec)
+            assignedList.push(rec.payment)
+          }
+          assignedList.sort(sortNewestFirst)
+          const page = assignedList.slice(offset, offset + limit).map(guardianView)
+          response.setHeader('X-Total-Count', String(assignedList.length))
+          response.setHeader('X-Has-More', offset + page.length < assignedList.length ? 'true' : 'false')
+          return page
+        }
+
+        throw new MockError(403, 'This demo role cannot access payment history.')
+      }
+
       if (method === 'POST' && route === '/payments') {
         if (actor.role !== 'payer') throw new MockError(403, 'This demo role cannot start payments.')
         const body = await readBody(request)
         const { profile: payer } = accounts.authenticate(request.headers.authorization)
         const { beneficiary_id, purpose, amount_paise, idempotency_key } = body
-        if (typeof beneficiary_id !== 'string' || !Object.hasOwn(beneficiaries, beneficiary_id) ||
+        const knownRecipient =
+          typeof beneficiary_id === 'string' &&
+          (Object.hasOwn(beneficiaries, beneficiary_id) || Object.hasOwn(DEMO_RECIPIENT_DIRECTORY, beneficiary_id))
+        if (!knownRecipient ||
             typeof purpose !== 'string' || !Object.hasOwn(purposes, purpose) ||
             typeof amount_paise !== 'number' || !Number.isSafeInteger(amount_paise) || amount_paise <= 0 ||
             !validKey(idempotency_key)) {
@@ -345,7 +846,18 @@ export function createMockApi(clock: () => number = Date.now) {
         const durationHint = request.headers[demoReviewDurationHeader]
         const requestedDuration = durationHint === undefined ? defaultReviewDuration : parseReviewDuration(durationHint)
         if (!requestedDuration) throw new MockError(422, 'Choose 30, 45, or 60 seconds for guardian review.')
-        const outcome = payer.safeLock ? { status: 'REJECTED', tier: 3, risk_score: 100, reason_codes: [] } as const : classify(input)
+        const nowMs = clock()
+        const nowIso = new Date(nowMs).toISOString()
+        const hasPriorSettledRecipient = [...payments.values()].some(
+          (rec) =>
+            rec.payer === actor.id &&
+            rec.payment.beneficiary_id === beneficiary_id &&
+            rec.payment.status === 'EXECUTED' &&
+            Boolean(rec.payment.created_at && Date.parse(rec.payment.created_at) < nowMs),
+        )
+        const outcome = payer.safeLock
+          ? ({ status: 'REJECTED', tier: 3, risk_score: 100, reason_codes: [] } as const)
+          : classify(input, hasPriorSettledRecipient)
         const enrollment = outcome.status === 'AWAITING_GUARDIAN' ? accounts.currentEnrollment(actor.id) : undefined
         const reviewDuration = enrollment ? requestedDuration : undefined
         const status = outcome.status === 'AWAITING_GUARDIAN' && !enrollment ? 'AWAITING_FALLBACK_REVIEW' : outcome.status
@@ -354,10 +866,24 @@ export function createMockApi(clock: () => number = Date.now) {
           reasonCodes.push('RC_CUSTOMER_ALERT_PREFERENCE')
         }
         const payment: PayerPayment = {
-          id: `pg_${randomUUID()}`, ...outcome, status, reason_codes: reasonCodes, beneficiary_id, amount_paise, purpose, version: 1,
-          guardian_deadline: reviewDuration ? new Date(clock() + reviewDuration * 1_000).toISOString() : null,
+          id: `pg_${randomUUID()}`,
+          ...outcome,
+          status,
+          reason_codes: reasonCodes,
+          beneficiary_id,
+          beneficiary_display_name: resolveRecipientDisplayName(beneficiary_id),
+          amount_paise,
+          purpose,
+          direction: 'SENT',
+          version: 1,
+          guardian_deadline: reviewDuration ? new Date(nowMs + reviewDuration * 1_000).toISOString() : null,
+          created_at: nowIso,
+          updated_at: nowIso,
+          confirmed_at: null,
+          debited_amount_paise: 0,
+          is_synthetic: true,
+          provenance: 'live_mock_session',
         }
-        // The two synthetic accounts are pre-enrolled for this fixture only.
         const record = {
           payment, input, payer: actor.id, guardian: enrollment?.guardianId ?? null, enrollmentId: enrollment?.id, reviewDuration,
         }
@@ -379,6 +905,79 @@ export function createMockApi(clock: () => number = Date.now) {
         expire(record)
         return snapshot(record, actor.role)
       }
+      if (method === 'GET' && action === 'events') {
+        expire(record)
+        if (actor.role === 'guardian') {
+          return [
+            {
+              event_type: 'SECURITY_REVIEW_REQUESTED',
+              payment_id: payment.id,
+              status: payment.status,
+              timestamp: payment.created_at ?? null,
+              redacted: true,
+            },
+          ]
+        }
+        if (payment.provenance === 'synthetic_90d_history_seed') {
+          const seededEvents = [
+            {
+              event_type: 'SYNTHETIC_HISTORY_IMPORTED',
+              payment_id: payment.id,
+              status: payment.status,
+              timestamp: payment.created_at ?? null,
+              created_at: payment.created_at ?? null,
+              is_synthetic: true,
+              provenance: payment.provenance,
+            },
+          ]
+          if (payment.status === 'EXECUTED' && payment.confirmed_at) {
+            seededEvents.push({
+              event_type: 'SYNTHETIC_SETTLEMENT_RECORDED',
+              payment_id: payment.id,
+              status: 'EXECUTED',
+              timestamp: payment.confirmed_at,
+              created_at: payment.confirmed_at,
+              is_synthetic: true,
+              provenance: payment.provenance,
+            })
+          }
+          return seededEvents
+        }
+        return auditLog
+          .filter((entry) => entry.paymentId === payment.id)
+          .map((entry) => ({
+            append_seq: entry.seq,
+            event_type: entry.event,
+            payment_id: entry.paymentId,
+            actor_role: entry.actorRole,
+            status: entry.toStatus,
+            timestamp: entry.timestamp,
+            created_at: entry.timestamp,
+            is_synthetic: true,
+            provenance: payment.provenance ?? 'live_mock_session',
+          }))
+      }
+      if (method === 'GET' && action === 'risk') {
+        expire(record)
+        if (actor.role === 'guardian') {
+          return {
+            payment_id: payment.id,
+            tier: payment.tier,
+            is_hard_blocked: false,
+            requires_guardian: payment.tier === 3,
+            requires_warning_ack: false,
+            reasons: ['Transaction flagged for secondary security review'],
+          }
+        }
+        return {
+          payment_id: payment.id,
+          tier: payment.tier,
+          is_hard_blocked: payment.status === 'REJECTED',
+          requires_guardian: payment.tier === 3,
+          requires_warning_ack: payment.tier === 1,
+          reasons: payment.reason_codes.length > 0 ? payment.reason_codes : [],
+        }
+      }
       if (method !== 'POST') throw new MockError(405, 'This method is unavailable for the payment.')
       if (action === 'guardian/decision') {
         if (actor.id !== record.guardian) throw new MockError(403, 'Only the assigned guardian can review.')
@@ -391,7 +990,9 @@ export function createMockApi(clock: () => number = Date.now) {
         }
         if (decision !== 'approve' && decision !== 'reject') throw new MockError(422, 'Choose a review decision.')
         const previous = payment.status
-        transition(record, decision === 'approve' ? 'READY_TO_EXECUTE' : 'REJECTED')
+        const nowIso = new Date(clock()).toISOString()
+        transition(record, decision === 'approve' ? 'READY_TO_EXECUTE' : 'REJECTED', nowIso)
+        payment.decision_recorded_at = nowIso
         recordAudit(record, actor.role, decision === 'approve' ? 'GUARDIAN_APPROVED' : 'GUARDIAN_REJECTED', previous)
         return guardianView(payment)
       }
@@ -402,29 +1003,30 @@ export function createMockApi(clock: () => number = Date.now) {
         if (!validKey(idempotency_key)) throw new MockError(422, 'A confirmation key is required.')
         if (payment.status === 'EXECUTED' && idempotency_key === record.confirmationKey) return payment
         if (payment.status !== 'READY_TO_EXECUTE') throw new MockError(409, 'This payment is unavailable for confirmation.')
+        const nowIso = new Date(clock()).toISOString()
         if (payer.safeLock || (record.enrollmentId && !assigned(record))) {
           const previous = payment.status
-          transition(record, 'REJECTED')
+          transition(record, 'REJECTED', nowIso)
           recordAudit(record, actor.role, 'CONFIRM_REJECTED_SAFELOCK_OR_REVOKE', previous)
           return payment
         }
         record.confirmationKey = idempotency_key
         const previous = payment.status
-        transition(record, 'EXECUTED')
+        transition(record, 'EXECUTED', nowIso)
         recordAudit(record, actor.role, 'PAYMENT_CONFIRMED_EXECUTED', previous)
         return payment
       }
       expire(record)
       if (action === 'warning/acknowledge' && payment.status === 'AWAITING_WARNING') {
         const previous = payment.status
-        transition(record, 'READY_TO_EXECUTE')
+        transition(record, 'READY_TO_EXECUTE', new Date(clock()).toISOString())
         recordAudit(record, actor.role, 'WARNING_ACKNOWLEDGED', previous)
         return payment
       }
       if (action === 'fallback/activate' && payment.status === 'AWAITING_FALLBACK_REVIEW') return payment
       if (action === 'cancel' && payment.status !== 'CREATED' && !terminalStatuses.has(payment.status)) {
         const previous = payment.status
-        transition(record, 'CANCELLED')
+        transition(record, 'CANCELLED', new Date(clock()).toISOString())
         recordAudit(record, actor.role, 'PAYMENT_CANCELLED', previous)
         return payment
       }

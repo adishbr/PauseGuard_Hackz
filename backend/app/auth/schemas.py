@@ -101,12 +101,24 @@ class FullPaymentView(BaseModel):
     tier: int
     amount_paise: int = Field(..., ge=0)
     beneficiary_id: str
+    beneficiary_display_name: str | None = None
     purpose: str
+    direction: str | None = None
     guardian_deadline: str | None = None
     assigned_guardian_id: str | None = None
     version: int = Field(..., gt=0)
     parent_payment_id: str | None = None
     step_up_verified: bool = False
+    created_at: str | None = None
+    updated_at: str | None = None
+    confirmed_at: str | None = None
+    decision_recorded_at: str | None = None
+    fallback_activated_at: str | None = None
+    debited_amount_paise: int | None = Field(None, ge=0)
+    risk_score: int = 0
+    reason_codes: list[str] = Field(default_factory=list)
+    is_synthetic: bool = True
+    provenance: str | None = None
 
 
 class PaymentCreateRequest(BaseModel):

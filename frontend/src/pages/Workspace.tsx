@@ -23,6 +23,7 @@ import {
 import { isRealBackendMode } from "../services/backendMode.ts";
 import type { DemoProfile, DemoSession } from "../types/account.ts";
 import { Guardian } from "./Guardian.tsx";
+import { History } from "./History.tsx";
 import { Payer } from "./Payer.tsx";
 import { storageRead, storageWrite } from "../services/demoSession.ts";
 import "../styles/pauseguard/base.css";
@@ -77,6 +78,12 @@ export function Workspace() {
         ) ?? defaultReviewDuration);
 
   const paymentPage = path === dashboard;
+  const isHistoryPage =
+    !guardian && !adminPath && (path === "/payer/history" || path.startsWith("/payer/history/"));
+  const historyPaymentId =
+    !guardian && !adminPath && path.startsWith("/payer/history/")
+      ? decodeURIComponent(path.slice("/payer/history/".length)) || undefined
+      : undefined;
   const isProfilePage = path.endsWith("/profile");
   const isEnrollmentPage = path.endsWith("/enrollment");
   const isHelpPage = path.endsWith("/help");
@@ -187,15 +194,17 @@ export function Workspace() {
 
   const authRole = guardian ? "guardian" : "payer";
   const isAuth = !shell && !adminPath && !session && !token;
-  const layoutKind = isProfilePage
-    ? "is-profile"
-    : isEnrollmentPage
-      ? "is-enrollment"
-      : isHelpPage
-        ? "is-help"
-        : guardian
-          ? "is-guardian"
-          : "is-payer";
+  const layoutKind = isHistoryPage
+    ? "is-history"
+    : isProfilePage
+      ? "is-profile"
+      : isEnrollmentPage
+        ? "is-enrollment"
+        : isHelpPage
+          ? "is-help"
+          : guardian
+            ? "is-guardian"
+            : "is-payer";
 
   return (
     <div className={`app${profile?.largeText ? " large-text" : ""}${isAuth ? " auth-page" : ""}`}>
@@ -245,6 +254,15 @@ export function Workspace() {
                 </a>
                 {!adminPath && (
                   <>
+                    {!guardian && (
+                      <a
+                        href="/payer/history"
+                        aria-current={isHistoryPage ? "page" : undefined}
+                      >
+                        <Icon name="history" size={15} />
+                        <span>{t("navHistory")}</span>
+                      </a>
+                    )}
                     <a href={`${base}/profile`} aria-current={isProfilePage ? "page" : undefined}>
                       <Icon name="sliders" size={15} />
                       <span>Profile</span>
@@ -473,7 +491,18 @@ export function Workspace() {
               className={`workspace ${layoutKind}${paymentPage ? " is-dashboard" : " account-workspace"}`}
             >
               <div className="main-column">
-                {isProfilePage ? (
+                {isHistoryPage ? (
+                  <History
+                    key={session.profile.id}
+                    token={token}
+                    locale={locale}
+                    selectedPaymentId={historyPaymentId}
+                    onOpenPayment={(paymentId) =>
+                      router.history.push(`/payer/history/${encodeURIComponent(paymentId)}`)
+                    }
+                    onClosePayment={() => router.history.push("/payer/history")}
+                  />
+                ) : isProfilePage ? (
                   <Account
                     key={session.profile.id}
                     token={token}
@@ -498,6 +527,13 @@ export function Workspace() {
                     accountId={session.profile.id}
                     locale={locale}
                     reviewDuration={reviewDuration}
+                    onOpenHistory={(paymentId) =>
+                      router.history.push(
+                        paymentId
+                          ? `/payer/history/${encodeURIComponent(paymentId)}`
+                          : "/payer/history",
+                      )
+                    }
                   />
                 )}
               </div>

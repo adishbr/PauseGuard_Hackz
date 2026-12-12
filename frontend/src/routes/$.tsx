@@ -4,7 +4,7 @@ import { Workspace } from "@/pages/Workspace";
 import { savedSession } from "@/services/accountApi";
 
 // Original App.tsx aliases: these canonicalise to the payer workspace.
-const PAYER_ALIASES = ["/login", "/signup", "/profile", "/enrollment"];
+const PAYER_ALIASES = ["/login", "/signup", "/profile", "/enrollment", "/history"];
 const WORKSPACE_PREFIXES = ["/payer", "/guardian", "/admin"];
 
 function normalize(pathname: string) {

@@ -12,6 +12,7 @@ from synthetic_data.demo_histories import (
     DEMO_SALARIED_PAYER_ID,
     DEMO_SMALL_BUSINESS_PAYER_ID,
     DEMO_STUDENT_PAYER_ID,
+    SCENARIO_AND_LEGACY_RECIPIENT_NAMES,
     SYNTHETIC_PROVENANCE_TAG,
     DemoPayerProfileSpec,
     GeneratedDemoProfileBundle,
@@ -24,6 +25,7 @@ from synthetic_data.demo_histories import (
     generate_demo_profile_history,
     generate_synthetic_network_edges,
     get_replayable_scenarios,
+    resolve_recipient_display_name,
 )
 from synthetic_data.generator import (
     CustomerProfileType,

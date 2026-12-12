@@ -12,6 +12,8 @@ function leaf(path: string) {
 describe("Original PauseGuard addresses", () => {
   it.each([
     "/payer",
+    "/payer/history",
+    "/payer/history/pg_demo_sl_0008",
     "/payer/login",
     "/payer/signup",
     "/guardian/login",
@@ -19,6 +21,7 @@ describe("Original PauseGuard addresses", () => {
     "/admin/login",
     "/analyst",
     "/login",
+    "/history",
   ])("%s reaches the workspace", (path) => {
     expect(leaf(path)).toBe("/$");
   });

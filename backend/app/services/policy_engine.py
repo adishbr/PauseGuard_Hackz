@@ -62,6 +62,7 @@ MOCK_FLAGGED_BENEFICIARIES = frozenset({
     "scam_beneficiary_01",
     "confirmed_mule_account",
     "blacklisted_payee_01",
+    "recipient_flagged",
 })
 
 

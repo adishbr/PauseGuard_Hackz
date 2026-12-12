@@ -79,6 +79,30 @@ function updateProfile(current: DemoProfile, input: Record<string, unknown>): De
 
 export function createDemoAccounts(clock: () => number) {
   const samplePayer = profile('demo-payer', 'payer', 'Asha Demo', 'asha@pauseguard.test', true)
+  const demoStudent = {
+    ...profile('demo-student', 'payer', 'Aarav K (Student Demo)', 'aarav.student@pauseguard.test', true),
+    thresholdPaise: 150_000,
+  }
+  const demoSalaried: DemoProfile = {
+    ...profile('demo-salaried', 'payer', 'Meera S (Salaried Demo)', 'meera.salaried@pauseguard.test', true),
+    category: 'professional',
+    thresholdPaise: 2_500_000,
+  }
+  const demoSmallBusiness: DemoProfile = {
+    ...profile('demo-small-business', 'payer', 'Vikram R (Kavya Looms Demo)', 'vikram.looms@pauseguard.test', true),
+    category: 'small_business',
+    organization: 'Kavya Textiles',
+    recurringSupplier: 'merchant_familiar',
+    thresholdPaise: 6_000_000,
+  }
+  const demoPersonal = {
+    ...profile('demo-ordinary-personal', 'payer', 'Kavitha N (Personal Demo)', 'kavitha.personal@pauseguard.test', true),
+    thresholdPaise: 1_500_000,
+  }
+  const demoColdStart: DemoProfile = {
+    ...profile('demo-cold-start', 'payer', 'New Payer (Cold-Start Demo)', 'new.payer@pauseguard.test', true),
+    thresholdPaise: null,
+  }
   const sampleGuardian = profile('demo-guardian', 'guardian', 'Ravi Demo', 'ravi@pauseguard.test', true)
   const sampleAdmin: DemoProfile = {
     id: 'demo-admin', role: 'admin', name: 'Admin Demo', contact: 'admin@pauseguard.test',
@@ -89,19 +113,58 @@ export function createDemoAccounts(clock: () => number) {
   const syntheticTestPayer: DemoProfile = profile(
     'admin-synthetic-payer', 'payer', 'Admin Sandbox Payer', 'sandbox-payer@pauseguard.test', true,
   )
+  const personaByTag: Record<string, DemoProfile> = {
+    primary: samplePayer,
+    student: demoStudent,
+    salaried: demoSalaried,
+    small_business: demoSmallBusiness,
+    ordinary_personal: demoPersonal,
+    cold_start: demoColdStart,
+  }
   const profiles = new Map([
     [samplePayer.id, samplePayer],
+    [demoStudent.id, demoStudent],
+    [demoSalaried.id, demoSalaried],
+    [demoSmallBusiness.id, demoSmallBusiness],
+    [demoPersonal.id, demoPersonal],
+    [demoColdStart.id, demoColdStart],
     [sampleGuardian.id, sampleGuardian],
     [sampleAdmin.id, sampleAdmin],
     [syntheticTestPayer.id, syntheticTestPayer],
   ])
   const sessions = new Map<string, { actorId: string; expiresAt: number }>()
-  const invitations = new Map<string, Invitation>([[
-    'sample-guardian', {
-      id: 'sample-guardian', payerId: samplePayer.id, guardianId: sampleGuardian.id,
-      contact: sampleGuardian.contact, name: sampleGuardian.name, relationship: 'Family', status: 'Accepted',
-    },
-  ]])
+  const invitations = new Map<string, Invitation>([
+    [
+      'sample-guardian', {
+        id: 'sample-guardian', payerId: samplePayer.id, guardianId: sampleGuardian.id,
+        contact: sampleGuardian.contact, name: sampleGuardian.name, relationship: 'Family', status: 'Accepted',
+      },
+    ],
+    [
+      'sample-guardian-student', {
+        id: 'sample-guardian-student', payerId: demoStudent.id, guardianId: sampleGuardian.id,
+        contact: sampleGuardian.contact, name: sampleGuardian.name, relationship: 'Family', status: 'Accepted',
+      },
+    ],
+    [
+      'sample-guardian-salaried', {
+        id: 'sample-guardian-salaried', payerId: demoSalaried.id, guardianId: sampleGuardian.id,
+        contact: sampleGuardian.contact, name: sampleGuardian.name, relationship: 'Family', status: 'Accepted',
+      },
+    ],
+    [
+      'sample-guardian-business', {
+        id: 'sample-guardian-business', payerId: demoSmallBusiness.id, guardianId: sampleGuardian.id,
+        contact: sampleGuardian.contact, name: sampleGuardian.name, relationship: 'Family', status: 'Accepted',
+      },
+    ],
+    [
+      'sample-guardian-personal', {
+        id: 'sample-guardian-personal', payerId: demoPersonal.id, guardianId: sampleGuardian.id,
+        contact: sampleGuardian.contact, name: sampleGuardian.name, relationship: 'Family', status: 'Accepted',
+      },
+    ],
+  ])
 
   function signIn(account: DemoProfile): DemoSession {
     const now = clock()
@@ -174,6 +237,11 @@ export function createDemoAccounts(clock: () => number) {
         const account = updateProfile(profile(randomUUID(), payerOrGuardian, name, contact), input)
         profiles.set(account.id, account)
         return signIn(account)
+      }
+      if (payerOrGuardian === 'payer' && typeof input.identity_tag === 'string' && input.identity_tag.trim()) {
+        const tagged = personaByTag[input.identity_tag.trim()]
+        if (!tagged) throw new MockError(404, 'No demo payer profile matches that identity tag.')
+        return signIn(profiles.get(tagged.id) ?? tagged)
       }
       if (input.sample === true) {
         const sample = payerOrGuardian === 'payer' ? samplePayer : sampleGuardian

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { beneficiaries, purposes } from "../../mocks/scenarios.ts";
+import { purposes } from "../../mocks/scenarios.ts";
 import { usePayment } from "../hooks/usePayment.ts";
 import type { MessageKey } from "../locales/en.ts";
 import { languages, translator } from "../locales/messages.ts";
@@ -12,6 +12,7 @@ import {
   createPaymentAppeal,
   guardianDecision,
   listPaymentAppeals,
+  listPayments,
   payerAction,
   paymentError,
   retryPayment,
@@ -19,8 +20,10 @@ import {
 } from "../services/paymentApi.ts";
 import type { V5PaymentAppeal } from "../services/paymentApi.ts";
 import { terminalStatuses } from "../types/payment.ts";
-import type { Role, Status } from "../types/payment.ts";
+import type { PayerPayment, PaymentSnapshot, Role, Status } from "../types/payment.ts";
+import { getRecipientName, translateReasonCode } from "../utils/paymentPresentation.ts";
 import { Icon } from "./Icon.tsx";
+import { PaymentHistoryRow } from "./PaymentHistoryRow.tsx";
 import { PaymentSteps } from "./PaymentSteps.tsx";
 
 type Copy = readonly [MessageKey, MessageKey];
@@ -45,12 +48,6 @@ const guardianLabels: Partial<Record<Status, Copy>> = {
   CANCELLED: ["cancelledTitle", "guardianCancelledDetail"],
 };
 
-const reasons = new Map<string, MessageKey>([
-  ["RC_NEW_BENEFICIARY", "newRecipient"],
-  ["RC_LARGE_DEVIATION", "largeDeviation"],
-  ["RC_COERCION_PURPOSE", "coercion"],
-  ["RC_CUSTOMER_ALERT_PREFERENCE", "alertPreference"],
-]);
 const tiers = ["routineTier", "warningTier", "stepUpTier", "restrictionTier"] as const;
 type Action = "confirm" | "cancel" | "warning/acknowledge" | "approve" | "reject";
 
@@ -102,6 +99,8 @@ export function PaymentStatus({
   locale,
   onClose,
   onSelectPayment,
+  onPaymentUpdated,
+  onOpenHistory,
 }: {
   role: Role;
   token: string;
@@ -109,6 +108,8 @@ export function PaymentStatus({
   locale: Locale;
   onClose: () => void;
   onSelectPayment?: (nextId: string) => void;
+  onPaymentUpdated?: (payment: PayerPayment) => void;
+  onOpenHistory?: (paymentId?: string) => void;
 }) {
   const t = translator(locale);
   const { snapshot, error, checking, accept, refresh } = usePayment(role, token, id);
@@ -118,6 +119,15 @@ export function PaymentStatus({
   const [appealReason, setAppealReason] = useState("");
   const [v5StatusNote, setV5StatusNote] = useState("");
   const [v5ErrorNote, setV5ErrorNote] = useState("");
+  const [priorRecipientItems, setPriorRecipientItems] = useState<PayerPayment[]>([]);
+  const [priorRecipientCount, setPriorRecipientCount] = useState<number | null>(null);
+
+  function acceptSnapshot(next: PaymentSnapshot) {
+    accept(next);
+    if (role === "payer" && "amount_paise" in next.payment) {
+      onPaymentUpdated?.(next.payment);
+    }
+  }
   const inFlight = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const checkedDeadline = useRef<string | null>(null);
@@ -145,13 +155,60 @@ export function PaymentStatus({
       checkedDeadline.current = deadline;
       if (role === "payer" && isRealBackendMode()) {
         void activateFallback(token, id)
-          .then(accept)
+          .then((updated) => {
+            accept(updated);
+            if ("amount_paise" in updated.payment) {
+              onPaymentUpdated?.(updated.payment);
+            }
+          })
           .catch(() => refresh());
       } else {
         refresh();
       }
     }
-  }, [remaining, deadline, checking, error, busy, role, token, id, accept, refresh]);
+  }, [remaining, deadline, checking, error, busy, role, token, id, accept, refresh, onPaymentUpdated]);
+
+  const payerBeneficiaryId =
+    role === "payer" && payment && "amount_paise" in payment ? payment.beneficiary_id : null;
+  const payerCreatedAt =
+    role === "payer" && payment && "amount_paise" in payment ? (payment.created_at ?? null) : null;
+
+  useEffect(() => {
+    if (role !== "payer" || !payerBeneficiaryId) {
+      setPriorRecipientItems([]);
+      setPriorRecipientCount(null);
+      return;
+    }
+    const controller = new AbortController();
+    void listPayments(
+      token,
+      {
+        beneficiary_id: payerBeneficiaryId,
+        settled_only: true,
+        before: payerCreatedAt ?? undefined,
+        limit: 5,
+      },
+      controller.signal,
+    )
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        const filtered = payerCreatedAt
+          ? page.items
+          : page.items.filter((entry) => entry.id !== id);
+        const adjustedTotal =
+          !payerCreatedAt && page.items.some((entry) => entry.id === id)
+            ? Math.max(0, page.totalCount - 1)
+            : page.totalCount;
+        setPriorRecipientItems(filtered);
+        setPriorRecipientCount(adjustedTotal);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setPriorRecipientItems([]);
+        setPriorRecipientCount(null);
+      });
+    return () => controller.abort();
+  }, [role, token, id, payerBeneficiaryId, payerCreatedAt]);
 
   const appealEligible =
     isRealBackendMode() &&
@@ -182,7 +239,7 @@ export function PaymentStatus({
     setV5StatusNote("");
     try {
       const updated = await verifyStepUp(token, id);
-      accept(updated);
+      acceptSnapshot(updated);
       setV5StatusNote("Step-up challenge verified.");
     } catch {
       setV5ErrorNote("Step-up verification failed or expired.");
@@ -200,7 +257,7 @@ export function PaymentStatus({
     setV5StatusNote("");
     try {
       const updated = await activateBackupGuardian(token, id);
-      accept(updated);
+      acceptSnapshot(updated);
       setV5StatusNote("Routed payment review to your enrolled backup guardian.");
     } catch {
       setV5ErrorNote("No active backup guardian enrolled for failover.");
@@ -240,10 +297,13 @@ export function PaymentStatus({
     setV5StatusNote("");
     try {
       const child = await retryPayment(token, id);
+      if ("amount_paise" in child.payment) {
+        onPaymentUpdated?.(child.payment);
+      }
       if (onSelectPayment) {
         onSelectPayment(child.payment.id);
       } else {
-        accept(child);
+        acceptSnapshot(child);
       }
     } catch {
       setV5ErrorNote(
@@ -264,7 +324,7 @@ export function PaymentStatus({
     setBusy(true);
     setActionError(undefined);
     try {
-      accept(
+      acceptSnapshot(
         guardianAction
           ? await guardianDecision(token, id, action)
           : await payerAction(token, id, action),
@@ -469,11 +529,7 @@ export function PaymentStatus({
             </div>
             <div>
               <dt>{t("recipient")}</dt>
-              <dd>
-                {Object.hasOwn(beneficiaries, paymentDetails.beneficiary_id)
-                  ? beneficiaries[paymentDetails.beneficiary_id as keyof typeof beneficiaries]
-                  : paymentDetails.beneficiary_id}
-              </dd>
+              <dd>{getRecipientName(paymentDetails)}</dd>
             </div>
             <div>
               <dt>{t("purpose")}</dt>
@@ -482,6 +538,47 @@ export function PaymentStatus({
               </dd>
             </div>
           </dl>
+        )}
+
+        {/* Previous Settled Payments to This Recipient (Payer Familiarity Context) */}
+        {paymentDetails && priorRecipientCount !== null && (
+          <div className="recipient-familiarity-panel">
+            <div className="familiarity-head">
+              <div className="familiarity-title-group">
+                <Icon name="history" size={16} />
+                <h3>{t("previousRecipientTitle")}</h3>
+              </div>
+              <span className={`pill ${priorRecipientCount > 0 ? "mint" : "neutral"}`}>
+                {priorRecipientCount > 0
+                  ? `${priorRecipientCount} ${t("statusBadgeExecuted").toLowerCase()}`
+                  : "0"}
+              </span>
+            </div>
+            <p className="field-help">
+              {priorRecipientCount > 0
+                ? `${priorRecipientCount} ${t("previousRecipientFamiliar")}`
+                : t("previousRecipientNone")}
+            </p>
+            {priorRecipientItems.length > 0 && (
+              <details className="recipient-familiarity-details">
+                <summary>{t("seeAllHistory")}</summary>
+                <div className="history-group-list familiarity-list">
+                  {priorRecipientItems.map((prior) => (
+                    <PaymentHistoryRow
+                      key={prior.id}
+                      payment={prior}
+                      locale={locale}
+                      t={t}
+                      href={`/payer/history/${encodeURIComponent(prior.id)}`}
+                      onOpen={onOpenHistory}
+                      showDate
+                      compact
+                    />
+                  ))}
+                </div>
+              </details>
+            )}
+          </div>
         )}
 
         {/* Why It Matters / Reason Codes */}
@@ -493,7 +590,7 @@ export function PaymentStatus({
             </div>
             <ul className="reasons">
               {paymentDetails.reason_codes.map((code) => (
-                <li key={code}>{t(reasons.get(code) ?? "genericReason")}</li>
+                <li key={code}>{translateReasonCode(code, t)}</li>
               ))}
             </ul>
           </div>

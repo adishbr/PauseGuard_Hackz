@@ -2908,7 +2908,550 @@ html[data-theme="dark"] .app .reject {
   .app .text-button,
   .app .scenario,
   .app .stepper-progress,
-  .app .ring-fill {
+  .app .ring-fill,
+  .app .history-entry-row {
     transition: none !important;
+  }
+}
+
+/* ==========================================================================
+   Payer Payment History, Details, Home Recent Payments & Recipient Familiarity
+   ========================================================================== */
+
+.app .payer-home-stack {
+  display: grid;
+  gap: 1.35rem;
+}
+
+.app .sample-persona-select {
+  margin-top: 0.55rem;
+}
+
+.app .sample-persona-select select {
+  font-size: 0.86rem;
+  min-height: 2.5rem;
+}
+
+/* History Header & Filter Bar */
+.app .history-header-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.app .history-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.app .history-refresh-btn {
+  min-height: 2.4rem;
+  padding: 0.42rem 0.9rem;
+}
+
+.app .history-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-top: 1.25rem;
+  padding: 1rem;
+  border-radius: 1.1rem;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface-raised) 56%, transparent);
+}
+
+.app .history-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.app .history-search-icon {
+  position: absolute;
+  inset-inline-start: 0.85rem;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.app .history-search-input-wrap input {
+  padding-inline-start: 2.45rem;
+}
+
+.app .history-custom-dates {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--border);
+}
+
+.app .history-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 1rem;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.app .history-summary-strip strong {
+  color: var(--ink);
+}
+
+/* Date Groups & Entry Rows */
+.app .history-groups-stack {
+  display: grid;
+  gap: 1.35rem;
+  margin-top: 1.15rem;
+}
+
+.app .history-date-group {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.app .history-date-heading {
+  font-family: var(--pg-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0;
+  padding-inline: 0.25rem;
+}
+
+.app .history-group-list {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.app .history-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  width: 100%;
+  min-height: 4.25rem;
+  padding: 0.85rem 1rem;
+  border-radius: 1.05rem;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface-raised) 62%, transparent);
+  color: var(--ink);
+  text-decoration: none;
+  text-align: left;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    transform 150ms ease;
+}
+
+.app .history-entry-row.is-compact {
+  min-height: 3.85rem;
+  padding: 0.72rem 0.92rem;
+}
+
+.app a.history-entry-row:hover,
+.app button.history-entry-row:hover {
+  border-color: var(--line-strong);
+  background: color-mix(in oklab, var(--surface-hover) 72%, transparent);
+  transform: translateY(-1px);
+}
+
+.app .history-row-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.65rem;
+  height: 2.65rem;
+  border-radius: 0.85rem;
+  border: 1px solid var(--glass-border);
+  background: var(--brand-tint);
+  color: var(--art-cyan, var(--brand-accent));
+  font-family: var(--pg-mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.app .history-row-avatar.is-large {
+  width: 3.15rem;
+  height: 3.15rem;
+  border-radius: 1rem;
+  font-size: 0.95rem;
+}
+
+.app .history-row-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 0.32rem;
+}
+
+.app .history-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.app .history-recipient-name {
+  font-size: 0.98rem;
+  font-weight: 620;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.app .history-amount {
+  font-family: var(--pg-mono);
+  font-size: 0.98rem;
+  font-weight: 650;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.app .history-amount.is-unsettled {
+  color: var(--muted);
+}
+
+.app .history-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  flex-wrap: wrap;
+}
+
+.app .history-row-submeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.app .history-direction-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  font-family: var(--pg-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.app .history-purpose-text::before,
+.app .history-time-text::before {
+  content: "· ";
+  opacity: 0.65;
+}
+
+.app .history-status-pill {
+  padding: 0.2rem 0.58rem;
+  font-size: 0.73rem;
+}
+
+.app .history-row-chevron {
+  flex: none;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+}
+
+.app .history-load-more-row {
+  display: flex;
+  justify-content: center;
+  padding-top: 0.4rem;
+}
+
+.app .history-empty-state {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 0.65rem;
+  padding: 2.4rem 1.25rem;
+  margin-top: 1.15rem;
+  border-radius: 1.2rem;
+  border: 1px dashed var(--border);
+  background: color-mix(in oklab, var(--surface-raised) 38%, transparent);
+}
+
+.app .history-empty-state h2 {
+  margin: 0.2rem 0 0;
+  font-size: 1.2rem;
+}
+
+.app .history-error-box {
+  margin-top: 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+/* Payment Details Screen */
+.app .history-detail-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 1.1rem;
+}
+
+.app .history-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.4rem;
+}
+
+.app .history-detail-hero {
+  padding-bottom: 1.15rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.app .history-detail-recipient-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.app .history-detail-recipient-row h2 {
+  margin: 0.35rem 0 0.25rem;
+}
+
+.app .history-detail-status-copy {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.app .detail-amount-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-block: 1.15rem;
+}
+
+.app .detail-amount-box {
+  display: grid;
+  gap: 0.32rem;
+  padding: 1rem 1.1rem;
+  border-radius: 1.1rem;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface-raised) 64%, transparent);
+}
+
+.app .detail-amount-box.is-outcome.tone-mint {
+  background: var(--mint-bg);
+  border-color: color-mix(in oklab, var(--mint) 36%, transparent);
+}
+
+.app .detail-amount-box.is-outcome.tone-caution {
+  background: var(--amber-bg);
+  border-color: var(--amber-border);
+}
+
+.app .detail-amount-box.is-outcome.tone-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+}
+
+.app .detail-amount-label {
+  font-family: var(--pg-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.app .detail-amount-value {
+  font-family: var(--pg-mono);
+  font-size: clamp(1.25rem, 2.4vw, 1.55rem);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.app .detail-outcome-value {
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.app .detail-outcome-sub {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.app .synthetic-provenance-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.75rem 0.95rem;
+  margin-bottom: 1.1rem;
+  border-radius: 0.9rem;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface-raised) 50%, transparent);
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.app .detail-timeline-section {
+  margin-top: 1.2rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--border);
+}
+
+.app .detail-timeline-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+}
+
+.app .detail-timeline-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.app .detail-timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.app .detail-timeline-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding-left: 0.2rem;
+}
+
+.app .timeline-dot {
+  flex: none;
+  width: 0.58rem;
+  height: 0.58rem;
+  margin-top: 0.38rem;
+  border-radius: 50%;
+  background: var(--art-cyan, var(--brand-accent));
+  box-shadow: 0 0 0 3px var(--brand-tint);
+}
+
+.app .timeline-body {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.app .timeline-body strong {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.app .timeline-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.app .detail-manage-dock {
+  margin-top: 1.2rem;
+}
+
+/* Home Recent Payments & Payment Review Recipient Familiarity */
+.app .recent-payments-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.app .recent-payments-head h2 {
+  margin: 0.25rem 0 0.2rem;
+}
+
+.app .see-all-history-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.app .recent-empty-box {
+  padding: 1.15rem;
+  border-radius: 0.95rem;
+  border: 1px dashed var(--border);
+  text-align: center;
+}
+
+.app .recipient-familiarity-panel {
+  margin-top: 1rem;
+  padding: 0.95rem 1.05rem;
+  border-radius: 1rem;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface-raised) 52%, transparent);
+  display: grid;
+  gap: 0.45rem;
+}
+
+.app .familiarity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.app .familiarity-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+}
+
+.app .familiarity-title-group h3 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.app .recipient-familiarity-details summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--art-cyan, var(--brand-accent));
+  padding-block: 0.25rem;
+}
+
+.app .familiarity-list {
+  margin-top: 0.55rem;
+}
+
+@media (max-width: 760px) {
+  .app .history-filter-bar,
+  .app .detail-amount-comparison,
+  .app .history-custom-dates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app .history-detail-recipient-row {
+    flex-direction: column;
   }
 }

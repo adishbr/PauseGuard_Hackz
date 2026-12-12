@@ -63,6 +63,11 @@ def create_app(
                 "X-Idempotency-Key",
                 "X-Correlation-ID",
             ],
+            expose_headers=[
+                "X-Total-Count",
+                "X-Has-More",
+                "X-Correlation-ID",
+            ],
         )
 
     @application.middleware("http")
