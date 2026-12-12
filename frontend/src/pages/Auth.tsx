@@ -17,6 +17,7 @@ import {
 } from "../types/account.ts";
 import type { AccountCategory, DemoSession } from "../types/account.ts";
 import type { Role } from "../types/payment.ts";
+import { DEMO_PAYER_PERSONAS } from "../utils/recipients.ts";
 
 export function Auth({
   path,
@@ -57,6 +58,7 @@ export function Auth({
   const [largeText, setLargeText] = useState(false);
   const [thresholdInput, setThresholdInput] = useState("");
   const [chosenDuration, setChosenDuration] = useState<ReviewDuration>(30);
+  const [selectedPersona, setSelectedPersona] = useState<string>("salaried");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
@@ -247,7 +249,8 @@ export function Auth({
           );
         }
       } else {
-        session = await accountApi.login(role, contact, sample);
+        const personaTag = !guardian && sample ? selectedPersona : undefined;
+        session = await accountApi.login(role, contact, sample, personaTag);
       }
       onSession(session);
     } catch (failure) {
@@ -658,8 +661,25 @@ export function Auth({
               <p>
                 {guardian
                   ? "Enter with the pre-enrolled guardian account to review paused requests."
-                  : "Skip setup and try a live payment check with a pre-enrolled sample account."}
+                  : "Skip setup and try a live payment check or inspect 90-day payment history with a synthetic profile."}
               </p>
+              {!guardian && (
+                <label className="sample-persona-select">
+                  <span className="sr-only">Demo payer profile</span>
+                  <select
+                    aria-label="Demo payer profile"
+                    value={selectedPersona}
+                    disabled={busy}
+                    onChange={(event) => setSelectedPersona(event.target.value)}
+                  >
+                    {DEMO_PAYER_PERSONAS.map((persona) => (
+                      <option key={persona.identityTag} value={persona.identityTag}>
+                        {persona.name} · {persona.summary}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
             <button
               className="secondary sample-entry-btn"

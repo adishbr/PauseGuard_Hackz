@@ -164,6 +164,36 @@ DEMO_RECIPIENT_CATALOG: dict[str, dict[str, Any]] = {
     },
 }
 
+SCENARIO_AND_LEGACY_RECIPIENT_NAMES: dict[str, str] = {
+    "merchant_familiar": "Cedar Café",
+    "supplier_new": "Willow Supplies",
+    "recipient_flagged": "Harbor Trading",
+    "trusted_merchant_01": "Trusted Local Merchant",
+    "ben_scam_001": "Metro Fast Clearance",
+    "ben_mule_992": "Apex Mule Account 992",
+    "ben_fraud_881": "Global KYC Desk 881",
+    "ben_suspect_404": "Unverified Collector 404",
+    "ben_ring_777": "Ring Aggregator 777",
+}
+
+
+def resolve_recipient_display_name(beneficiary_id: str) -> str:
+    """Resolve a human-readable fictional display name for a recipient identifier."""
+    cleaned = (beneficiary_id or "").strip()
+    if not cleaned:
+        return "Unknown Recipient"
+    catalog_entry = DEMO_RECIPIENT_CATALOG.get(cleaned)
+    if catalog_entry and isinstance(catalog_entry.get("display_name"), str):
+        return catalog_entry["display_name"]
+    if cleaned in SCENARIO_AND_LEGACY_RECIPIENT_NAMES:
+        return SCENARIO_AND_LEGACY_RECIPIENT_NAMES[cleaned]
+    for prefix in ("ben_demo_", "ben_synth_", "ben_"):
+        if cleaned.startswith(prefix) and len(cleaned) > len(prefix):
+            words = [w for w in cleaned[len(prefix) :].replace("-", "_").split("_") if w]
+            if words:
+                return " ".join(w.upper() if w.isdigit() else w.capitalize() for w in words)
+    return cleaned
+
 
 @dataclass(frozen=True)
 class DemoPayerProfileSpec:

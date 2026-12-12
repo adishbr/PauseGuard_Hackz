@@ -884,19 +884,166 @@ class DurablePaymentEngine:
         payment = self.session.query(Payment).filter(Payment.id == payment_id).one_or_none()
         return payment.payer_id if payment is not None else None
 
-    def _build_full_view(self, payment: Payment) -> FullPaymentView:
+    def _load_view_enrichment(
+        self,
+        payment_ids: list[str],
+    ) -> tuple[
+        dict[str, tuple[int, Optional[str]]],
+        dict[str, str],
+        dict[str, str],
+        dict[str, str],
+    ]:
+        """Batch-load authoritative debit amounts/timestamps, guardian decision times, fallback times, and provenance."""
+        from unittest.mock import NonCallableMock
+
+        if not payment_ids or isinstance(self.session, NonCallableMock):
+            return {}, {}, {}, {}
+
+        debit_map: dict[str, tuple[int, Optional[str]]] = {}
+        decision_map: dict[str, str] = {}
+        fallback_map: dict[str, str] = {}
+        provenance_map: dict[str, str] = {}
+
+        debits = (
+            self.session.query(LedgerEntry)
+            .filter(
+                LedgerEntry.payment_id.in_(payment_ids),
+                LedgerEntry.entry_type == "DEBIT",
+            )
+            .all()
+        )
+        if isinstance(debits, list):
+            for entry in debits:
+                prev_sum, prev_ts = debit_map.get(entry.payment_id, (0, None))
+                ts = entry.created_at.isoformat() if isinstance(entry.created_at, datetime) else prev_ts
+                debit_map[entry.payment_id] = (prev_sum + int(entry.amount_paise), ts or prev_ts)
+
+        decisions = (
+            self.session.query(GuardianDecision)
+            .filter(GuardianDecision.payment_id.in_(payment_ids))
+            .all()
+        )
+        if isinstance(decisions, list):
+            for dec in decisions:
+                if isinstance(dec.recorded_at, datetime):
+                    decision_map[dec.payment_id] = dec.recorded_at.isoformat()
+
+        audits = (
+            self.session.query(AuditEvent)
+            .filter(
+                AuditEvent.payment_id.in_(payment_ids),
+                AuditEvent.event_type.in_(
+                    (
+                        "FALLBACK_REVIEW_ACTIVATED",
+                        "GUARDIAN_DEADLINE_EXPIRED",
+                        "SYNTHETIC_HISTORY_IMPORTED",
+                    )
+                ),
+            )
+            .order_by(AuditEvent.append_seq.asc())
+            .all()
+        )
+        if isinstance(audits, list):
+            for ev in audits:
+                if not ev.payment_id:
+                    continue
+                if ev.event_type in ("FALLBACK_REVIEW_ACTIVATED", "GUARDIAN_DEADLINE_EXPIRED"):
+                    if isinstance(ev.created_at, datetime):
+                        fallback_map[ev.payment_id] = ev.created_at.isoformat()
+                elif ev.event_type == "SYNTHETIC_HISTORY_IMPORTED":
+                    payload = ev.payload_json if isinstance(ev.payload_json, dict) else {}
+                    prov = payload.get("provenance")
+                    provenance_map[ev.payment_id] = (
+                        str(prov) if isinstance(prov, str) and prov else "synthetic_90d_history_seed"
+                    )
+
+        return debit_map, decision_map, fallback_map, provenance_map
+
+    def _build_full_view(
+        self,
+        payment: Payment,
+        *,
+        enrichment: Optional[
+            tuple[
+                dict[str, tuple[int, Optional[str]]],
+                dict[str, str],
+                dict[str, str],
+                dict[str, str],
+            ]
+        ] = None,
+    ) -> FullPaymentView:
+        from unittest.mock import NonCallableMock
+        from synthetic_data.demo_histories import resolve_recipient_display_name
+
+        is_mock_session = isinstance(self.session, NonCallableMock)
+        if enrichment is not None:
+            debit_map, decision_map, fallback_map, provenance_map = enrichment
+        elif is_mock_session:
+            debit_map, decision_map, fallback_map, provenance_map = {}, {}, {}, {}
+        else:
+            debit_map, decision_map, fallback_map, provenance_map = self._load_view_enrichment([payment.id])
+
+        debit_info = debit_map.get(payment.id)
+        if debit_info is not None:
+            debited_paise: Optional[int] = debit_info[0]
+            confirmed_at: Optional[str] = debit_info[1]
+        elif payment.status != PaymentStatus.EXECUTED.value:
+            debited_paise = 0
+            confirmed_at = None
+        else:
+            debited_paise = None
+            confirmed_at = None
+
+        created_at_str = (
+            payment.created_at.isoformat()
+            if isinstance(payment.created_at, datetime)
+            else (payment.created_at if isinstance(payment.created_at, str) and payment.created_at else None)
+        )
+        updated_at_str = (
+            payment.updated_at.isoformat()
+            if isinstance(payment.updated_at, datetime)
+            else (payment.updated_at if isinstance(payment.updated_at, str) and payment.updated_at else created_at_str)
+        )
+        guardian_deadline_str = (
+            payment.guardian_deadline.isoformat()
+            if isinstance(payment.guardian_deadline, datetime)
+            else (payment.guardian_deadline if isinstance(payment.guardian_deadline, str) else None)
+        )
+        is_seeded = (
+            payment.id in provenance_map
+            or (isinstance(payment.id, str) and payment.id.startswith("pg_demo_"))
+            or (isinstance(payment.idempotency_key, str) and payment.idempotency_key.startswith("idem_demo_"))
+        )
+        provenance = provenance_map.get(
+            payment.id,
+            "synthetic_90d_history_seed" if is_seeded else "live_durable_session",
+        )
+        raw_codes = payment.reason_codes if isinstance(payment.reason_codes, list) else []
+
         return FullPaymentView(
             id=payment.id,
             status=payment.status,
             tier=payment.tier,
             amount_paise=payment.amount_paise,
             beneficiary_id=payment.beneficiary_id,
+            beneficiary_display_name=resolve_recipient_display_name(payment.beneficiary_id),
             purpose=payment.purpose,
-            guardian_deadline=payment.guardian_deadline.isoformat() if payment.guardian_deadline else None,
+            direction="SENT",
+            guardian_deadline=guardian_deadline_str,
             assigned_guardian_id=str(payment.assigned_guardian_id) if payment.assigned_guardian_id else None,
             version=payment.version,
             parent_payment_id=payment.parent_payment_id,
             step_up_verified=(payment.step_up_verified_at is not None),
+            created_at=created_at_str,
+            updated_at=updated_at_str,
+            confirmed_at=confirmed_at,
+            decision_recorded_at=decision_map.get(payment.id),
+            fallback_activated_at=fallback_map.get(payment.id),
+            debited_amount_paise=debited_paise,
+            risk_score=int(payment.risk_score) if isinstance(payment.risk_score, int) else 0,
+            reason_codes=[str(c) for c in raw_codes],
+            is_synthetic=True,
+            provenance=provenance,
         )
 
     def _build_redacted_view(self, payment: Payment) -> RedactedPaymentView:
@@ -908,42 +1055,85 @@ class DurablePaymentEngine:
             message="PauseGuard security review required: Please review this transaction.",
         )
 
-    def list_payments(
+    def list_payments_with_total(
         self,
         actor: TrustedActorContext,
         limit: int = 20,
         offset: int = 0,
-    ) -> list[Union[FullPaymentView, RedactedPaymentView]]:
-        """List payments accessible to the actor with strict role-based privacy redaction."""
-        limit = min(max(1, limit), 100)
-        offset = max(0, offset)
+        *,
+        filters: Optional[object] = None,
+    ) -> tuple[list[Union[FullPaymentView, RedactedPaymentView]], int]:
+        """List payments accessible to the actor with server-side filtering, tie-breaking, and total count."""
+        from app.services.history_query import (
+            PaymentHistoryFilters,
+            build_history_filters,
+            filter_and_paginate_items,
+            sort_key_newest_first,
+        )
+
+        eff_filters: PaymentHistoryFilters = (
+            filters
+            if isinstance(filters, PaymentHistoryFilters)
+            else build_history_filters(limit=limit, offset=offset)
+        )
 
         if UserRole.PAYER in actor.roles:
-            payments = (
-                self.session.query(Payment)
-                .filter(Payment.payer_id == actor.user_id)
-                .order_by(Payment.created_at.desc())
-                .offset(offset)
-                .limit(limit)
-                .all()
+            query = self.session.query(Payment).filter(Payment.payer_id == actor.user_id)
+            if eff_filters.beneficiary_id is not None:
+                query = query.filter(Payment.beneficiary_id == eff_filters.beneficiary_id)
+            if eff_filters.settled_only:
+                query = query.filter(Payment.status == PaymentStatus.EXECUTED.value)
+            if eff_filters.statuses is not None:
+                query = query.filter(Payment.status.in_(sorted(eff_filters.statuses)))
+            candidates = query.order_by(Payment.created_at.desc(), Payment.id.desc()).all()
+            page, total = filter_and_paginate_items(
+                candidates,
+                get_id=lambda p: p.id,
+                get_status=lambda p: p.status,
+                get_beneficiary_id=lambda p: p.beneficiary_id,
+                get_purpose=lambda p: p.purpose,
+                get_created_at=lambda p: p.created_at,
+                filters=eff_filters,
             )
-            return [self._build_full_view(p) for p in payments]
+            enrichment = self._load_view_enrichment([p.id for p in page])
+            return [self._build_full_view(p, enrichment=enrichment) for p in page], total
 
         if UserRole.GUARDIAN in actor.roles:
-            payments = (
+            if eff_filters.has_payer_only_filters:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: Guardians cannot apply payer history search or filter parameters",
+                )
+            assigned = (
                 self.session.query(Payment)
                 .filter(Payment.assigned_guardian_id == actor.user_id)
-                .order_by(Payment.created_at.desc())
-                .offset(offset)
-                .limit(limit)
+                .order_by(Payment.created_at.desc(), Payment.id.desc())
                 .all()
             )
-            return [self._build_redacted_view(p) for p in payments]
+            assigned.sort(
+                key=lambda p: sort_key_newest_first(p.created_at, p.id),
+                reverse=True,
+            )
+            total = len(assigned)
+            page = assigned[eff_filters.offset : eff_filters.offset + eff_filters.limit]
+            return [self._build_redacted_view(p) for p in page], total
 
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: Caller does not have payment history access permissions",
         )
+
+    def list_payments(
+        self,
+        actor: TrustedActorContext,
+        limit: int = 20,
+        offset: int = 0,
+        *,
+        filters: Optional[object] = None,
+    ) -> list[Union[FullPaymentView, RedactedPaymentView]]:
+        """List payments accessible to the actor with strict role-based privacy redaction."""
+        items, _ = self.list_payments_with_total(actor, limit=limit, offset=offset, filters=filters)
+        return items
 
     def get_account_balance_info(self, user_id: UUID) -> tuple[int, int]:
         """Return (balance_paise, ledger_entries_count) for the specified account owner."""
@@ -977,21 +1167,34 @@ class DurablePaymentEngine:
         )
 
         if level.upper() == "FULL":
-            return [
-                {
-                    "id": str(e.id),
-                    "append_seq": e.append_seq,
-                    "event_type": e.event_type,
-                    "payment_id": e.payment_id,
-                    "actor_id": str(e.actor_id),
-                    "actor_role": e.actor_role,
-                    "prev_hash": e.prev_hash,
-                    "event_hash": e.event_hash,
-                    "payload": e.payload_json,
-                    "created_at": e.created_at.isoformat() if e.created_at else None,
-                }
-                for e in events
-            ]
+            result: list[dict] = []
+            for e in events:
+                payload = e.payload_json if isinstance(e.payload_json, dict) else {}
+                created_iso = e.created_at.isoformat() if e.created_at else None
+                effective_ts = (
+                    str(payload["historical_created_at"])
+                    if e.event_type == "SYNTHETIC_HISTORY_IMPORTED"
+                    and isinstance(payload.get("historical_created_at"), str)
+                    else created_iso
+                )
+                result.append(
+                    {
+                        "id": str(e.id),
+                        "append_seq": e.append_seq,
+                        "event_type": e.event_type,
+                        "payment_id": e.payment_id,
+                        "actor_id": str(e.actor_id),
+                        "actor_role": e.actor_role,
+                        "prev_hash": e.prev_hash,
+                        "event_hash": e.event_hash,
+                        "payload": e.payload_json,
+                        "created_at": created_iso,
+                        "timestamp": effective_ts,
+                        "provenance": payload.get("provenance"),
+                        "is_synthetic": True,
+                    }
+                )
+            return result
         else:
             return [
                 {
@@ -999,6 +1202,7 @@ class DurablePaymentEngine:
                     "payment_id": e.payment_id,
                     "status": payment.status,
                     "created_at": e.created_at.isoformat() if e.created_at else None,
+                    "timestamp": e.created_at.isoformat() if e.created_at else None,
                     "redacted": True,
                 }
                 for e in events

@@ -749,5 +749,53 @@ test('V5 accountApi methods route to /api/v2/auth, /api/v2/identity, and /api/v2
   }
 })
 
+test('standalone mock supports payer history filtering, personas, cold-start empty state, events, and guardian isolation', async (t) => {
+  const { account, call } = await fixture(t)
+
+  // Salaried persona has seeded 90-day records; cold_start has 0
+  const salariedSession = await account('/session', { role: 'payer', identity_tag: 'salaried' })
+  assert.equal(salariedSession.code, 200)
+  const salariedToken = salariedSession.body.token
+
+  const coldSession = await account('/session', { role: 'payer', identity_tag: 'cold_start' })
+  assert.equal(coldSession.code, 200)
+  const coldToken = coldSession.body.token
+
+  const coldHistory = await call('/payments?limit=20&offset=0', coldToken)
+  assert.equal(coldHistory.code, 200)
+  assert.deepEqual(coldHistory.body, [])
+
+  const salariedHistory = await call('/payments?limit=5&offset=0', salariedToken)
+  assert.equal(salariedHistory.code, 200)
+  assert.equal(salariedHistory.body.length, 5)
+  assert.equal(salariedHistory.body[0].beneficiary_display_name, 'FreshMart Supermarket')
+  assert.equal(salariedHistory.body[0].debited_amount_paise, salariedHistory.body[0].amount_paise)
+
+  // Search across full history finds older entries beyond page 1
+  const searchOld = await call('/payments?q=pg_demo_sl_0001&limit=5&offset=0', salariedToken)
+  assert.equal(searchOld.code, 200)
+  assert.equal(searchOld.body.length, 1)
+  assert.equal(searchOld.body[0].id, 'pg_demo_sl_0001')
+
+  // Recipient familiarity query (settled_only + before) returns only settled earlier transfers
+  const priorElm = await call(
+    '/payments?beneficiary_id=ben_demo_elm_landlord&settled_only=true&before=2026-11-09T00:00:00Z',
+    salariedToken,
+  )
+  assert.equal(priorElm.code, 200)
+  assert.equal(priorElm.body.length, 2)
+  assert.ok(priorElm.body.every((p) => p.status === 'EXECUTED'))
+
+  // Seeded events expose synthetic provenance without fabricating guardian approvals
+  const seededEvents = await call('/payments/pg_demo_sl_0008/events', salariedToken)
+  assert.equal(seededEvents.code, 200)
+  assert.equal(seededEvents.body[0].event_type, 'SYNTHETIC_HISTORY_IMPORTED')
+  assert.ok(seededEvents.body.every((ev) => !ev.event_type.includes('GUARDIAN')))
+
+  // Cross-payer access is denied & guardian cannot pass payer history filters
+  assert.equal((await call('/payments/pg_demo_sl_0008', coldToken)).code, 404)
+  assert.equal((await call('/payments?q=FreshMart', demoTokens.guardian)).code, 403)
+})
+
 
 

@@ -4,7 +4,15 @@ import { sessionExpired } from './accountApi.ts'
 import { isRealBackendMode } from './backendMode.ts'
 import type { MessageKey } from '../locales/en.ts'
 import type { Role } from '../types/payment.ts'
-import type { CreatePayment, GuardianPayment, PayerPayment } from '../types/payment.ts'
+import type {
+  CreatePayment,
+  GuardianPayment,
+  PayerPayment,
+  PaymentEventItem,
+  PaymentHistoryPage,
+  PaymentHistoryQuery,
+  PaymentRiskExplanation,
+} from '../types/payment.ts'
 import { parsePayment } from './paymentResponse.ts'
 
 export class ApiError extends Error {
@@ -22,12 +30,34 @@ export function paymentError(error: unknown): ApiError {
   return error instanceof ApiError ? error : new ApiError('requestFailed')
 }
 
-function httpError(status: number) {
+function httpError(status: number, detail = '') {
+  const lower = detail.toLowerCase()
+  if (status === 423 || lower.includes('safe-lock')) {
+    return new ApiError('safeLockBlocked', status)
+  }
+  if (lower.includes('insufficient') && lower.includes('balance')) {
+    return new ApiError('insufficientBalance', status)
+  }
+  if (lower.includes('no enrolled guardian')) {
+    return new ApiError('noGuardianEnrolled', status)
+  }
+  if (status === 409) {
+    if (lower.includes('already been executed')) return new ApiError('alreadyExecuted', status)
+    if (lower.includes('deadline') || lower.includes('review has closed')) {
+      return new ApiError('reviewWindowClosed', status)
+    }
+    if (lower.includes('invalidated')) return new ApiError('approvalInvalidated', status)
+    return new ApiError('conflict', status)
+  }
   if (status === 401 || status === 403) return new ApiError('accessError', status)
   if (status === 404) return new ApiError('notFound', status)
-  if (status === 409) return new ApiError('conflict', status)
   if ([400, 413, 422].includes(status)) return new ApiError('invalidRequest', status)
   return new ApiError('requestFailed', status)
+}
+
+async function readErrorDetail(response: Response): Promise<string> {
+  const data = (await response.json().catch(() => undefined)) as { detail?: unknown } | undefined
+  return typeof data?.detail === 'string' ? data.detail : ''
 }
 
 function isActionAck(payload: unknown, expectedId?: string): payload is { payment_id: string; status: string } {
@@ -83,7 +113,7 @@ async function request<R extends Role>(role: R, token: string, path: string, opt
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
-    if (!response.ok) throw httpError(response.status)
+    if (!response.ok) throw httpError(response.status, await readErrorDetail(response))
 
     // HTTP Date has second precision. The midpoint limits skew from request latency.
     const serverDate = Date.parse(response.headers.get('Date') ?? '')
@@ -121,11 +151,177 @@ async function request<R extends Role>(role: R, token: string, path: string, opt
 
 const paymentPath = (id: string) => `/payments/${encodeURIComponent(id)}`
 
+export interface AccountBalanceView {
+  balance_paise: number
+  currency: string
+  ledger_entries_count: number
+}
+
+export async function getAccountBalance(
+  token: string,
+  signal?: AbortSignal,
+): Promise<AccountBalanceView | null> {
+  const timeout = AbortSignal.timeout(5_000)
+  try {
+    const response = await fetch('/api/v2/account/balance', {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
+    if (!response.ok) return null
+    const data = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    if (
+      !data ||
+      typeof data.balance_paise !== 'number' ||
+      !Number.isSafeInteger(data.balance_paise) ||
+      data.balance_paise < 0
+    ) {
+      return null
+    }
+    return {
+      balance_paise: data.balance_paise,
+      currency: typeof data.currency === 'string' ? data.currency : 'INR',
+      ledger_entries_count:
+        typeof data.ledger_entries_count === 'number' ? data.ledger_entries_count : 0,
+    }
+  } catch {
+    return null
+  }
+}
 export const createPayment = (token: string, input: CreatePayment, demoReviewDuration: ReviewDuration) =>
   request('payer', token, '/payments', { body: input, demoReviewDuration })
 
 export const getPayment = (role: Role, token: string, id: string, signal: AbortSignal) =>
   request(role, token, paymentPath(id), { id, signal })
+
+export async function listPayments(
+  token: string,
+  query: PaymentHistoryQuery = {},
+  signal?: AbortSignal,
+): Promise<PaymentHistoryPage> {
+  const limit = Math.min(Math.max(1, Math.trunc(query.limit ?? 20)), 100)
+  const offset = Math.max(0, Math.trunc(query.offset ?? 0))
+  const params = new URLSearchParams()
+  params.set('limit', String(limit))
+  params.set('offset', String(offset))
+  if (query.q?.trim()) params.set('q', query.q.trim())
+  if (query.status?.trim()) params.set('status', query.status.trim())
+  if (query.beneficiary_id?.trim()) params.set('beneficiary_id', query.beneficiary_id.trim())
+  if (query.settled_only) params.set('settled_only', 'true')
+  if (query.before?.trim()) params.set('before', query.before.trim())
+  if (query.date_from?.trim()) params.set('date_from', query.date_from.trim())
+  if (query.date_to?.trim()) params.set('date_to', query.date_to.trim())
+
+  const timeout = AbortSignal.timeout(5_000)
+  try {
+    const response = await fetch(`/api/v2/payments?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
+    if (!response.ok) throw httpError(response.status, await readErrorDetail(response))
+
+    const payload: unknown = await response.json().catch(() => undefined)
+    if (timeout.aborted) throw new ApiError('requestTimeout')
+    if (!Array.isArray(payload)) throw new ApiError('invalidResponse')
+
+    const items: PayerPayment[] = []
+    for (const raw of payload) {
+      const parsed = parsePayment(raw, 'payer')
+      if (!parsed) throw new ApiError('invalidResponse')
+      items.push(parsed)
+    }
+
+    const totalHeader = Number(response.headers.get('X-Total-Count'))
+    const hasMoreHeader = response.headers.get('X-Has-More')
+    const totalCount = Number.isFinite(totalHeader) && totalHeader >= 0
+      ? Math.trunc(totalHeader)
+      : offset + items.length
+    const hasMore = hasMoreHeader === 'true'
+      ? true
+      : hasMoreHeader === 'false'
+        ? false
+        : items.length === limit && offset + items.length < totalCount
+
+    return { items, totalCount, hasMore, limit, offset }
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError(timeout.aborted ? 'requestTimeout' : 'networkError')
+  }
+}
+
+export async function getPaymentEvents(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<PaymentEventItem[]> {
+  const timeout = AbortSignal.timeout(5_000)
+  try {
+    const response = await fetch(`/api/v2${paymentPath(id)}/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
+    if (!response.ok) throw httpError(response.status, await readErrorDetail(response))
+    const payload: unknown = await response.json().catch(() => undefined)
+    if (!Array.isArray(payload)) return []
+    return payload
+      .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object' && !Array.isArray(row))
+      .filter((row) => typeof row.event_type === 'string')
+      .map((row) => ({
+        id: typeof row.id === 'string' ? row.id : undefined,
+        append_seq: typeof row.append_seq === 'number' ? row.append_seq : undefined,
+        event_type: String(row.event_type),
+        payment_id: typeof row.payment_id === 'string' ? row.payment_id : id,
+        status: typeof row.status === 'string' ? row.status : undefined,
+        actor_role: typeof row.actor_role === 'string' ? row.actor_role : undefined,
+        timestamp: typeof row.timestamp === 'string' ? row.timestamp : null,
+        created_at: typeof row.created_at === 'string' ? row.created_at : null,
+        provenance: typeof row.provenance === 'string' ? row.provenance : null,
+        is_synthetic: typeof row.is_synthetic === 'boolean' ? row.is_synthetic : undefined,
+        payload:
+          row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+            ? (row.payload as Record<string, unknown>)
+            : null,
+      }))
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError(timeout.aborted ? 'requestTimeout' : 'networkError')
+  }
+}
+
+export async function getPaymentRisk(
+  token: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<PaymentRiskExplanation | null> {
+  const timeout = AbortSignal.timeout(5_000)
+  try {
+    const response = await fetch(`/api/v2${paymentPath(id)}/risk`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (!response.ok) return null
+    const data = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    if (!data || typeof data.payment_id !== 'string' || typeof data.tier !== 'number') return null
+    return {
+      payment_id: data.payment_id,
+      tier: data.tier,
+      is_hard_blocked: Boolean(data.is_hard_blocked),
+      requires_guardian: Boolean(data.requires_guardian),
+      requires_warning_ack: Boolean(data.requires_warning_ack),
+      reasons: Array.isArray(data.reasons)
+        ? data.reasons.filter((item): item is string => typeof item === 'string')
+        : [],
+    }
+  } catch {
+    return null
+  }
+}
 
 export const payerAction = (token: string, id: string, action: 'warning/acknowledge' | 'cancel' | 'confirm') =>
   request('payer', token, `${paymentPath(id)}/${action}`, {

@@ -113,6 +113,9 @@ class PaymentRecord:
     approval_snapshot_hash: Optional[str] = None
     parent_payment_id: Optional[str] = None
     step_up_verified_at: Optional[str] = None
+    warning_acknowledged_at: Optional[str] = None
+    cancelled_at: Optional[str] = None
+    updated_at: Optional[str] = None
     reason_codes: Optional[list[str]] = None
     risk_score: int = 0
     is_synthetic: bool = True
@@ -272,17 +275,7 @@ class PaymentService:
             if key in self._idempotency_index:
                 existing_id = self._idempotency_index[key]
                 existing = self._payments[existing_id]
-                return FullPaymentView(
-                    id=existing.id,
-                    status=existing.status.value,
-                    tier=existing.tier,
-                    amount_paise=existing.amount_paise,
-                    beneficiary_id=existing.beneficiary_id,
-                    purpose=existing.purpose,
-                    guardian_deadline=existing.guardian_deadline.isoformat() if existing.guardian_deadline else None,
-                    assigned_guardian_id=str(existing.assigned_guardian_id) if existing.assigned_guardian_id else None,
-                    version=existing.version,
-                )
+                return self._build_full_view_from_record(existing)
 
             # Evaluate risk policy deterministically; fail closed if Safe-Lock state is unavailable
             safe_lock_state = self._safe_lock_states.get(actor.user_id)
@@ -396,17 +389,7 @@ class PaymentService:
                 },
             )
 
-            return FullPaymentView(
-                id=record.id,
-                status=record.status.value,
-                tier=record.tier,
-                amount_paise=record.amount_paise,
-                beneficiary_id=record.beneficiary_id,
-                purpose=record.purpose,
-                guardian_deadline=record.guardian_deadline.isoformat() if record.guardian_deadline else None,
-                assigned_guardian_id=str(record.assigned_guardian_id) if record.assigned_guardian_id else None,
-                version=record.version,
-            )
+            return self._build_full_view_from_record(record)
 
     def get_payment_view(
         self,
@@ -426,17 +409,8 @@ class PaymentService:
         )
 
         if view_level == "full":
-            return FullPaymentView(
-                id=record.id,
-                status=record.status.value,
-                tier=record.tier,
-                amount_paise=record.amount_paise,
-                beneficiary_id=record.beneficiary_id,
-                purpose=record.purpose,
-                guardian_deadline=record.guardian_deadline.isoformat() if record.guardian_deadline else None,
-                assigned_guardian_id=str(record.assigned_guardian_id) if record.assigned_guardian_id else None,
-                version=record.version,
-            )
+            with self._lock:
+                return self._build_full_view_from_record(record)
 
         if view_level == "redacted":
             alert_info = _build_alert(case_id=record.id)
@@ -520,6 +494,7 @@ class PaymentService:
 
             record.version += 1
             record.decision_recorded_at = now.isoformat()
+            record.updated_at = now.isoformat()
             record.decision_notes = request.notes
 
             return PaymentDecisionResponse(
@@ -572,6 +547,7 @@ class PaymentService:
             record.status = target_status
             record.version += 1
             record.fallback_activated_at = now.isoformat()
+            record.updated_at = now.isoformat()
 
             return PaymentFallbackResponse(
                 payment_id=record.id,
@@ -696,6 +672,7 @@ class PaymentService:
             record.status = PaymentStatus.EXECUTED
             record.version += 1
             record.confirmed_at = now_str
+            record.updated_at = now_str
             self.get_audit_chain().append(
                 "PAYMENT_EXECUTED",
                 {
@@ -745,6 +722,18 @@ class PaymentService:
             now_str = datetime.now(timezone.utc).isoformat()
             record.status = PaymentStatus.CANCELLED
             record.version += 1
+            record.cancelled_at = now_str
+            record.updated_at = now_str
+            self.get_audit_chain().append(
+                "PAYMENT_CANCELLED",
+                {
+                    "payment_id": record.id,
+                    "payer_id": str(record.payer_id),
+                    "amount_paise": record.amount_paise,
+                    "status": record.status.value,
+                    "is_synthetic": True,
+                },
+            )
 
             return PaymentConfirmResponse(
                 payment_id=record.id,
@@ -776,6 +765,8 @@ class PaymentService:
             now_str = datetime.now(timezone.utc).isoformat()
             record.status = PaymentStatus.READY_TO_EXECUTE
             record.version += 1
+            record.warning_acknowledged_at = now_str
+            record.updated_at = now_str
 
             return PaymentWarningAckResponse(
                 payment_id=record.id,
@@ -794,46 +785,75 @@ class PaymentService:
             message=alert_info["message"],
         )
 
-    def list_payments(
+    def list_payments_with_total(
         self,
         actor: TrustedActorContext,
         limit: int = 20,
         offset: int = 0,
-    ) -> list[Union[FullPaymentView, RedactedPaymentView]]:
-        """List payments accessible to the actor with strict role-based privacy redaction."""
-        limit = min(max(1, limit), 100)
-        offset = max(0, offset)
+        *,
+        filters: Optional[Any] = None,
+    ) -> tuple[list[Union[FullPaymentView, RedactedPaymentView]], int]:
+        """List payments accessible to the actor with server-side filtering, deterministic ordering, and total count."""
+        from app.services.history_query import (
+            PaymentHistoryFilters,
+            build_history_filters,
+            filter_and_paginate_items,
+            sort_key_newest_first,
+        )
+
+        eff_filters: PaymentHistoryFilters = (
+            filters
+            if isinstance(filters, PaymentHistoryFilters)
+            else build_history_filters(limit=limit, offset=offset)
+        )
 
         with self._lock:
             if UserRole.PAYER in actor.roles:
-                records = [r for r in self._payments.values() if r.payer_id == actor.user_id]
-                records.sort(key=lambda r: r.created_at, reverse=True)
-                page = records[offset : offset + limit]
-                return [
-                    FullPaymentView(
-                        id=r.id,
-                        status=r.status.value,
-                        tier=r.tier,
-                        amount_paise=r.amount_paise,
-                        beneficiary_id=r.beneficiary_id,
-                        purpose=r.purpose,
-                        guardian_deadline=r.guardian_deadline.isoformat() if r.guardian_deadline else None,
-                        assigned_guardian_id=str(r.assigned_guardian_id) if r.assigned_guardian_id else None,
-                        version=r.version,
-                    )
-                    for r in page
-                ]
+                owned = [r for r in self._payments.values() if r.payer_id == actor.user_id]
+                page, total = filter_and_paginate_items(
+                    owned,
+                    get_id=lambda r: r.id,
+                    get_status=lambda r: r.status.value,
+                    get_beneficiary_id=lambda r: r.beneficiary_id,
+                    get_purpose=lambda r: r.purpose,
+                    get_created_at=lambda r: r.created_at,
+                    filters=eff_filters,
+                )
+                return [self._build_full_view_from_record(r) for r in page], total
 
             if UserRole.GUARDIAN in actor.roles:
-                records = [r for r in self._payments.values() if r.assigned_guardian_id == actor.user_id]
-                records.sort(key=lambda r: r.created_at, reverse=True)
-                page = records[offset : offset + limit]
-                return [self._build_redacted_view(r) for r in page]
+                if eff_filters.has_payer_only_filters:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Forbidden: Guardians cannot apply payer history search or filter parameters",
+                    )
+                assigned_records = [
+                    r for r in self._payments.values() if r.assigned_guardian_id == actor.user_id
+                ]
+                assigned_records.sort(
+                    key=lambda r: sort_key_newest_first(r.created_at, r.id),
+                    reverse=True,
+                )
+                total = len(assigned_records)
+                page = assigned_records[eff_filters.offset : eff_filters.offset + eff_filters.limit]
+                return [self._build_redacted_view(r) for r in page], total
 
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Caller does not have payment history access permissions",
             )
+
+    def list_payments(
+        self,
+        actor: TrustedActorContext,
+        limit: int = 20,
+        offset: int = 0,
+        *,
+        filters: Optional[Any] = None,
+    ) -> list[Union[FullPaymentView, RedactedPaymentView]]:
+        """List payments accessible to the actor with strict role-based privacy redaction."""
+        items, _ = self.list_payments_with_total(actor, limit=limit, offset=offset, filters=filters)
+        return items
 
     def get_account_balance_info(self, user_id: UUID) -> tuple[int, int]:
         """Retrieve balance in paise and number of ledger entries for a user."""
@@ -862,48 +882,103 @@ class PaymentService:
         )
 
         with self._lock:
+            is_seeded_history = record.provenance == "synthetic_90d_history_seed"
             init_event_type = (
-                "SYNTHETIC_HISTORY_IMPORTED"
-                if record.provenance == "synthetic_90d_history_seed"
-                else "PAYMENT_CREATED"
+                "SYNTHETIC_HISTORY_IMPORTED" if is_seeded_history else "PAYMENT_CREATED"
             )
-            events = [
+            created_ts = record.created_at if record.created_at else None
+            events: list[dict] = [
                 {
                     "event_type": init_event_type,
                     "payment_id": record.id,
-                    "status": record.status.value,
-                    "timestamp": record.created_at,
+                    "status": record.status.value if is_seeded_history else "CREATED",
+                    "timestamp": created_ts,
+                    "created_at": created_ts,
                     "is_synthetic": record.is_synthetic,
                     "provenance": record.provenance,
                 }
             ]
-            if record.decision_recorded_at:
-                events.append({
-                    "event_type": "GUARDIAN_DECISION",
-                    "payment_id": record.id,
-                    "status": record.status.value,
-                    "timestamp": record.decision_recorded_at,
-                })
-            if record.fallback_activated_at:
-                events.append({
-                    "event_type": "FALLBACK_ACTIVATED",
-                    "payment_id": record.id,
-                    "status": record.status.value,
-                    "timestamp": record.fallback_activated_at,
-                })
-            if record.confirmed_at:
-                events.append({
-                    "event_type": "PAYMENT_CONFIRMED",
-                    "payment_id": record.id,
-                    "status": record.status.value,
-                    "timestamp": record.confirmed_at,
-                })
+            if is_seeded_history:
+                if record.status == PaymentStatus.EXECUTED and record.confirmed_at:
+                    events.append(
+                        {
+                            "event_type": "SYNTHETIC_SETTLEMENT_RECORDED",
+                            "payment_id": record.id,
+                            "status": record.status.value,
+                            "timestamp": record.confirmed_at,
+                            "created_at": record.confirmed_at,
+                            "is_synthetic": True,
+                            "provenance": record.provenance,
+                        }
+                    )
+            else:
+                if record.warning_acknowledged_at:
+                    events.append(
+                        {
+                            "event_type": "WARNING_ACKNOWLEDGED",
+                            "payment_id": record.id,
+                            "status": "READY_TO_EXECUTE",
+                            "timestamp": record.warning_acknowledged_at,
+                            "created_at": record.warning_acknowledged_at,
+                        }
+                    )
+                if record.step_up_verified_at:
+                    events.append(
+                        {
+                            "event_type": "STEP_UP_VERIFIED",
+                            "payment_id": record.id,
+                            "status": "READY_TO_EXECUTE",
+                            "timestamp": record.step_up_verified_at,
+                            "created_at": record.step_up_verified_at,
+                        }
+                    )
+                if record.decision_recorded_at:
+                    events.append(
+                        {
+                            "event_type": "GUARDIAN_DECISION",
+                            "payment_id": record.id,
+                            "status": record.status.value,
+                            "timestamp": record.decision_recorded_at,
+                            "created_at": record.decision_recorded_at,
+                        }
+                    )
+                if record.fallback_activated_at:
+                    events.append(
+                        {
+                            "event_type": "FALLBACK_ACTIVATED",
+                            "payment_id": record.id,
+                            "status": "AWAITING_FALLBACK_REVIEW",
+                            "timestamp": record.fallback_activated_at,
+                            "created_at": record.fallback_activated_at,
+                        }
+                    )
+                if record.cancelled_at:
+                    events.append(
+                        {
+                            "event_type": "PAYMENT_CANCELLED",
+                            "payment_id": record.id,
+                            "status": "CANCELLED",
+                            "timestamp": record.cancelled_at,
+                            "created_at": record.cancelled_at,
+                        }
+                    )
+                if record.confirmed_at:
+                    events.append(
+                        {
+                            "event_type": "PAYMENT_CONFIRMED",
+                            "payment_id": record.id,
+                            "status": record.status.value,
+                            "timestamp": record.confirmed_at,
+                            "created_at": record.confirmed_at,
+                        }
+                    )
 
             if view_level == "redacted":
                 for ev in events:
                     ev.pop("amount_paise", None)
                     ev.pop("purpose", None)
                     ev.pop("provenance", None)
+                    ev["redacted"] = True
             return events
 
     def get_guardian_pending_reviews(
@@ -971,19 +1046,56 @@ class PaymentService:
                 self._audit_chain.append("SYSTEM_START", {"status": "initialized"})
             return self._audit_chain
 
+    def _compute_debited_paise_unlocked(self, record: PaymentRecord) -> Optional[int]:
+        debit_entries = [
+            e
+            for e in self._ledger_entries
+            if e.get("payment_id") == record.id and e.get("entry_type") == "DEBIT"
+        ]
+        if debit_entries:
+            return int(sum(int(e["amount_paise"]) for e in debit_entries))
+        if record.status != PaymentStatus.EXECUTED:
+            return 0
+        return None
+
     def _build_full_view_from_record(self, record: PaymentRecord) -> FullPaymentView:
+        from synthetic_data.demo_histories import resolve_recipient_display_name
+
+        created_ts = record.created_at if record.created_at else None
+        updated_ts = (
+            record.updated_at
+            or record.confirmed_at
+            or record.cancelled_at
+            or record.decision_recorded_at
+            or record.fallback_activated_at
+            or record.warning_acknowledged_at
+            or record.step_up_verified_at
+            or created_ts
+        )
         return FullPaymentView(
             id=record.id,
             status=record.status.value,
             tier=record.tier,
             amount_paise=record.amount_paise,
             beneficiary_id=record.beneficiary_id,
+            beneficiary_display_name=resolve_recipient_display_name(record.beneficiary_id),
             purpose=record.purpose,
+            direction="SENT",
             guardian_deadline=record.guardian_deadline.isoformat() if record.guardian_deadline else None,
             assigned_guardian_id=str(record.assigned_guardian_id) if record.assigned_guardian_id else None,
             version=record.version,
             parent_payment_id=record.parent_payment_id,
             step_up_verified=record.step_up_verified_at is not None,
+            created_at=created_ts,
+            updated_at=updated_ts,
+            confirmed_at=record.confirmed_at,
+            decision_recorded_at=record.decision_recorded_at,
+            fallback_activated_at=record.fallback_activated_at,
+            debited_amount_paise=self._compute_debited_paise_unlocked(record),
+            risk_score=record.risk_score,
+            reason_codes=list(record.reason_codes or []),
+            is_synthetic=record.is_synthetic,
+            provenance=record.provenance,
         )
 
     def update_payment(

@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Annotated, Any, Optional, Union
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -231,13 +231,48 @@ def get_payment_engine(
 
 @router.get("", response_model=list[Union[FullPaymentView, RedactedPaymentView]])
 def list_payments(
+    response: Response,
     actor: Annotated[TrustedActorContext, Depends(get_current_actor)],
     engine: Annotated[Any, Depends(get_payment_engine)],
     limit: int = 20,
     offset: int = 0,
+    q: Optional[str] = None,
+    status: Optional[str] = None,
+    beneficiary_id: Optional[str] = None,
+    settled_only: bool = False,
+    before: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ) -> list[Union[FullPaymentView, RedactedPaymentView]]:
-    """List payments accessible to the authenticated actor with pagination."""
-    return engine.list_payments(actor, limit=limit, offset=offset)
+    """List payments accessible to the authenticated actor with server-side filtering and pagination."""
+    from app.services.history_query import build_history_filters
+
+    filters = build_history_filters(
+        limit=limit,
+        offset=offset,
+        q=q,
+        status_param=status,
+        beneficiary_id=beneficiary_id,
+        settled_only=settled_only,
+        before=before,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    if hasattr(engine, "list_payments_with_total"):
+        items, total = engine.list_payments_with_total(
+            actor,
+            limit=filters.limit,
+            offset=filters.offset,
+            filters=filters,
+        )
+    else:
+        items = engine.list_payments(actor, limit=filters.limit, offset=filters.offset)
+        total = len(items)
+
+    has_more = (filters.offset + len(items)) < total
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Has-More"] = "true" if has_more else "false"
+    return items
 
 
 @router.post("", response_model=FullPaymentView, status_code=status.HTTP_201_CREATED)

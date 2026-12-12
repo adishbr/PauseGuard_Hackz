@@ -336,9 +336,16 @@ export function provisionedIdentityError(role: AppRole, contact: string): Accoun
 }
 
 export const accountApi = {
-  login: async (role: AppRole, contact: string, sample = false): Promise<DemoSession> => {
+  login: async (
+    role: AppRole,
+    contact: string,
+    sample = false,
+    identityTag?: string,
+  ): Promise<DemoSession> => {
     if (!isRealBackendMode()) {
-      return request<DemoSession>(demoAccountPath, '/session', undefined, { role, contact, sample })
+      const payload: Record<string, unknown> = { role, contact, sample }
+      if (identityTag) payload.identity_tag = identityTag
+      return request<DemoSession>(demoAccountPath, '/session', undefined, payload)
     }
 
     const trimmed = contact.trim()
@@ -347,7 +354,7 @@ export const accountApi = {
       trimmed.startsWith('demo_token_') ||
       trimmed.startsWith('pg_demo_') ||
       trimmed.startsWith('eyJ')
-    if (sample || !looksLikeBearerToken) {
+    if (sample || identityTag || !looksLikeBearerToken) {
       if (!isLoopbackHost()) {
         throw new AccountError(
           403,
@@ -355,7 +362,11 @@ export const accountApi = {
         )
       }
       try {
-        const body = sample ? { role, sample: true } : { role, contact: trimmed }
+        const body = identityTag
+          ? { role, identity_tag: identityTag }
+          : sample
+            ? { role, sample: true }
+            : { role, contact: trimmed }
         const demoRes = await request<BackendDemoSessionResponse>('/api/v2', '/demo/session', undefined, body)
         const session = mapDemoSessionResponse(demoRes)
         if (session.profile.role !== role) {
