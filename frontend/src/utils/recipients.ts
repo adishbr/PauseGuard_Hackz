@@ -217,27 +217,27 @@ export interface DemoPayerPersonaOption {
 export const DEMO_PAYER_PERSONAS: readonly DemoPayerPersonaOption[] = [
   {
     identityTag: 'salaried',
-    name: 'Meera S — Salaried',
-    contact: 'meera.salaried@pauseguard.test',
-    summary: '90-day rent, grocery & utility history',
+    name: 'Karthik Rao — Salaried',
+    contact: 'karthik.salaried@pauseguard.test',
+    summary: '90-day rent, grocery & utility history (₹2.5L pool)',
   },
   {
     identityTag: 'student',
-    name: 'Aarav K — Student',
-    contact: 'aarav.student@pauseguard.test',
-    summary: '90-day café, canteen & metro history',
+    name: 'Meera Nair — Student',
+    contact: 'meera.student@pauseguard.test',
+    summary: '90-day café, canteen & metro history (₹25k pool)',
   },
   {
     identityTag: 'small_business',
-    name: 'Vikram R — Small Business',
-    contact: 'vikram.looms@pauseguard.test',
-    summary: '90-day supplier & logistics invoices',
+    name: 'Kavya Textiles — Small Business',
+    contact: 'kavya.business@pauseguard.test',
+    summary: '90-day supplier & logistics payouts (₹25L pool)',
   },
   {
     identityTag: 'ordinary_personal',
-    name: 'Kavitha N — Everyday Personal',
-    contact: 'kavitha.personal@pauseguard.test',
-    summary: '90-day dining, fuel & family transfers',
+    name: 'Arjun Kulkarni — Personal',
+    contact: 'arjun.personal@pauseguard.test',
+    summary: '90-day everyday & family transfers (₹2L pool)',
   },
   {
     identityTag: 'cold_start',
@@ -249,6 +249,6 @@ export const DEMO_PAYER_PERSONAS: readonly DemoPayerPersonaOption[] = [
     identityTag: 'primary',
     name: 'Asha Demo — Clean Sandbox',
     contact: 'asha@pauseguard.test',
-    summary: 'Standard two-window sandbox payer',
+    summary: 'Standard two-window sandbox payer (₹10L pool)',
   },
 ] as const

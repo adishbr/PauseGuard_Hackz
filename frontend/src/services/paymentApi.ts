@@ -30,12 +30,34 @@ export function paymentError(error: unknown): ApiError {
   return error instanceof ApiError ? error : new ApiError('requestFailed')
 }
 
-function httpError(status: number) {
+function httpError(status: number, detail = '') {
+  const lower = detail.toLowerCase()
+  if (status === 423 || lower.includes('safe-lock')) {
+    return new ApiError('safeLockBlocked', status)
+  }
+  if (lower.includes('insufficient') && lower.includes('balance')) {
+    return new ApiError('insufficientBalance', status)
+  }
+  if (lower.includes('no enrolled guardian')) {
+    return new ApiError('noGuardianEnrolled', status)
+  }
+  if (status === 409) {
+    if (lower.includes('already been executed')) return new ApiError('alreadyExecuted', status)
+    if (lower.includes('deadline') || lower.includes('review has closed')) {
+      return new ApiError('reviewWindowClosed', status)
+    }
+    if (lower.includes('invalidated')) return new ApiError('approvalInvalidated', status)
+    return new ApiError('conflict', status)
+  }
   if (status === 401 || status === 403) return new ApiError('accessError', status)
   if (status === 404) return new ApiError('notFound', status)
-  if (status === 409) return new ApiError('conflict', status)
   if ([400, 413, 422].includes(status)) return new ApiError('invalidRequest', status)
   return new ApiError('requestFailed', status)
+}
+
+async function readErrorDetail(response: Response): Promise<string> {
+  const data = (await response.json().catch(() => undefined)) as { detail?: unknown } | undefined
+  return typeof data?.detail === 'string' ? data.detail : ''
 }
 
 function isActionAck(payload: unknown, expectedId?: string): payload is { payment_id: string; status: string } {
@@ -91,7 +113,7 @@ async function request<R extends Role>(role: R, token: string, path: string, opt
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
-    if (!response.ok) throw httpError(response.status)
+    if (!response.ok) throw httpError(response.status, await readErrorDetail(response))
 
     // HTTP Date has second precision. The midpoint limits skew from request latency.
     const serverDate = Date.parse(response.headers.get('Date') ?? '')
@@ -129,6 +151,44 @@ async function request<R extends Role>(role: R, token: string, path: string, opt
 
 const paymentPath = (id: string) => `/payments/${encodeURIComponent(id)}`
 
+export interface AccountBalanceView {
+  balance_paise: number
+  currency: string
+  ledger_entries_count: number
+}
+
+export async function getAccountBalance(
+  token: string,
+  signal?: AbortSignal,
+): Promise<AccountBalanceView | null> {
+  const timeout = AbortSignal.timeout(5_000)
+  try {
+    const response = await fetch('/api/v2/account/balance', {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
+    if (!response.ok) return null
+    const data = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    if (
+      !data ||
+      typeof data.balance_paise !== 'number' ||
+      !Number.isSafeInteger(data.balance_paise) ||
+      data.balance_paise < 0
+    ) {
+      return null
+    }
+    return {
+      balance_paise: data.balance_paise,
+      currency: typeof data.currency === 'string' ? data.currency : 'INR',
+      ledger_entries_count:
+        typeof data.ledger_entries_count === 'number' ? data.ledger_entries_count : 0,
+    }
+  } catch {
+    return null
+  }
+}
 export const createPayment = (token: string, input: CreatePayment, demoReviewDuration: ReviewDuration) =>
   request('payer', token, '/payments', { body: input, demoReviewDuration })
 
@@ -161,7 +221,7 @@ export async function listPayments(
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
-    if (!response.ok) throw httpError(response.status)
+    if (!response.ok) throw httpError(response.status, await readErrorDetail(response))
 
     const payload: unknown = await response.json().catch(() => undefined)
     if (timeout.aborted) throw new ApiError('requestTimeout')
@@ -205,7 +265,7 @@ export async function getPaymentEvents(
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
-    if (!response.ok) throw httpError(response.status)
+    if (!response.ok) throw httpError(response.status, await readErrorDetail(response))
     const payload: unknown = await response.json().catch(() => undefined)
     if (!Array.isArray(payload)) return []
     return payload

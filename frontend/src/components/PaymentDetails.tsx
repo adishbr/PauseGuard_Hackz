@@ -15,6 +15,7 @@ import type { PayerPayment, PaymentEventItem } from '../types/payment.ts'
 import {
   describeDebitOutcome,
   describeEventLabel,
+  filterDisplayableReasons,
   formatPurposeLabel,
   formatTimestamp,
   getRecipientName,
@@ -161,8 +162,9 @@ export function PaymentDetails({
     payment.confirmed_at ?? payment.decision_recorded_at ?? payment.fallback_activated_at ?? null
   const outcomeFormatted = formatTimestamp(outcomeIso, locale)
   const isSeededSynthetic = payment.provenance === 'synthetic_90d_history_seed'
-  const effectiveReasons =
-    payment.reason_codes.length > 0 ? payment.reason_codes : extraReasons
+  const effectiveReasons = filterDisplayableReasons(
+    payment.reason_codes.length > 0 ? payment.reason_codes : extraReasons,
+  )
   const tierLabels = ['routineTier', 'warningTier', 'stepUpTier', 'restrictionTier'] as const
 
   return (

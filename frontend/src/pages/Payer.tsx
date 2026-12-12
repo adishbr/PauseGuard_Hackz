@@ -8,12 +8,18 @@ import { PaymentHistoryRow } from "../components/PaymentHistoryRow.tsx";
 import { PaymentStatus } from "../components/PaymentStatus.tsx";
 import { PaymentSteps } from "../components/PaymentSteps.tsx";
 import type { MessageKey } from "../locales/en.ts";
-import { translator } from "../locales/messages.ts";
+import { languages, translator } from "../locales/messages.ts";
 import type { Locale } from "../locales/messages.ts";
-import { createPayment, listPayments, paymentError } from "../services/paymentApi.ts";
+import {
+  createPayment,
+  getAccountBalance,
+  listPayments,
+  paymentError,
+} from "../services/paymentApi.ts";
 import type { ApiError } from "../services/paymentApi.ts";
 import {
   decimalRupees,
+  formatRupees,
   isReference,
   payerKey,
   reviewKey,
@@ -80,6 +86,7 @@ function PaymentForm({
   reviewDuration,
   accountId,
   token,
+  balanceRefreshKey,
 }: {
   locale: Locale;
   onCreated: (id: string) => void;
@@ -87,8 +94,10 @@ function PaymentForm({
   reviewDuration: ReviewDuration;
   accountId: string;
   token: string;
+  balanceRefreshKey: number;
 }) {
   const t = translator(locale);
+  const region = languages[locale].region;
   const [pending, setPending] = useState(() => restoredDraft(accountId));
   const [beneficiary, setBeneficiary] = useState<string>(
     pending?.beneficiary_id ?? defaultScenario.beneficiary,
@@ -100,6 +109,7 @@ function PaymentForm({
   const [error, setError] = useState<MessageKey>();
   const [invalidAmount, setInvalidAmount] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [balancePaise, setBalancePaise] = useState<number | null>(null);
   const sending = useRef(false);
   const amountInput = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -107,6 +117,16 @@ function PaymentForm({
   useEffect(() => {
     if (focusHeading) heading.current?.focus();
   }, [focusHeading]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getAccountBalance(token, controller.signal).then((res) => {
+      if (!controller.signal.aborted && res) {
+        setBalancePaise(res.balance_paise);
+      }
+    });
+    return () => controller.abort();
+  }, [token, balanceRefreshKey]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -143,7 +163,7 @@ function PaymentForm({
       saveDraft(accountId, "");
     } catch (failure) {
       const problem = paymentError(failure);
-      if ([400, 413, 422].includes(problem.status)) {
+      if ([400, 413, 422, 423].includes(problem.status)) {
         setPending(undefined);
         saveDraft(accountId, "");
       }
@@ -169,6 +189,9 @@ function PaymentForm({
         : "Routine payment details";
 
   const quickAmounts = ["100.00", "5000.00", "50000.00", "55000.00"];
+  const currentAmountPaise = toPaise(amount);
+  const exceedsBalance =
+    balancePaise !== null && currentAmountPaise !== null && currentAmountPaise > balancePaise;
 
   return (
     <div className="payer-stage-stack">
@@ -197,6 +220,12 @@ function PaymentForm({
             <div className="full form-field amount-composer-panel">
               <div className="amount-label-row">
                 <label htmlFor="amount">{t("amountInput")}</label>
+                {balancePaise !== null && (
+                  <span className="pill neutral mock-balance-pill" role="status">
+                    {t("availableMockBalance")}:{" "}
+                    <strong>{formatRupees(balancePaise, region)}</strong>
+                  </span>
+                )}
                 <p
                   id="amount-help"
                   className={invalidAmount ? "field-error" : "field-help"}
@@ -247,6 +276,12 @@ function PaymentForm({
                   ))}
                 </div>
               </div>
+              {exceedsBalance && (
+                <p className="balance-caution-note" role="status">
+                  <Icon name="alertTriangle" size={15} />
+                  <span>{t("amountExceedsBalanceHint")}</span>
+                </p>
+              )}
             </div>
 
             {/* Recipient Selection */}
@@ -556,6 +591,7 @@ export function Payer({
           reviewDuration={reviewDuration}
           accountId={accountId}
           token={token}
+          balanceRefreshKey={historyRefreshKey}
         />
       )}
 

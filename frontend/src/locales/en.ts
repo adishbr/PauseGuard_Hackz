@@ -223,6 +223,21 @@ export const en = {
   graphProximityReason: 'This recipient shows indirect links to higher-risk payment activity.',
   elevatedAdvisoryReason: 'Advisory risk checks flagged unusual transaction patterns.',
   hardBlacklistReason: 'This recipient is blocked by safety policy.',
+  coldStartReason: 'This account has no prior settled payment history yet, so PauseGuard applies extra caution.',
+  safeLockReason: 'Safe-Lock is currently active on this account, blocking outgoing transfers.',
+  insufficientBalance: 'Insufficient mock account balance to complete this simulated payment. Stop this payment and enter an amount within your available mock balance.',
+  safeLockBlocked: 'Safe-Lock is currently ON for your account, blocking outgoing transfers. Unlock Safe-Lock in Profile when you are ready to send payments.',
+  noGuardianEnrolled: 'This high-risk payment requires guardian review, and no active guardian is enrolled for this account.',
+  alreadyExecuted: 'This simulated payment has already been completed.',
+  reviewWindowClosed: 'The guardian review window has closed. The payment remains safely on hold.',
+  approvalInvalidated: 'Payment details changed after review, so a fresh safety check is required.',
+  availableMockBalance: 'Available mock balance',
+  amountExceedsBalanceHint: 'Exceeds your available mock balance — risk check will run, and final confirmation will be declined until you lower the amount.',
+  feedbackWarningAck: 'Recipient check acknowledged. Review the summary below and click Confirm simulated payment to complete, or Stop this payment to cancel.',
+  feedbackConfirmed: 'Simulated payment completed — your mock balance has been debited.',
+  feedbackCancelled: 'Payment stopped before transfer — ₹0.00 was debited from your mock balance.',
+  feedbackGuardianApproved: 'Review approved — the payer still must explicitly confirm before any simulated funds move.',
+  feedbackGuardianRejected: 'Payment rejected — the transfer has been stopped with ₹0.00 debited.',
 } as const
 
 export type MessageKey = keyof typeof en

@@ -461,6 +461,16 @@ function sortNewestFirst(a: PayerPayment, b: PayerPayment): number {
   return b.id.localeCompare(a.id)
 }
 
+const STARTING_BALANCES: Record<string, number> = {
+  'demo-student': 2_500_000,
+  'demo-salaried': 25_000_000,
+  'demo-small-business': 250_000_000,
+  'demo-ordinary-personal': 20_000_000,
+  'demo-cold-start': 100_000_000,
+  'demo-payer': 100_000_000,
+}
+const DEFAULT_MOCK_BALANCE_PAISE = 100_000_000
+
 export function createMockApi(clock: () => number = Date.now) {
   const accounts = createDemoAccounts(clock)
   const payments = new Map<string, PaymentRecord>()
@@ -627,6 +637,25 @@ export function createMockApi(clock: () => number = Date.now) {
       if (method === 'GET' && route === '/audit/verify') {
         if (actor.role !== 'admin') throw new MockError(403, 'Admin authorization required.')
         return verifyAuditChain()
+      }
+
+      if (method === 'GET' && route === '/account/balance') {
+        if (actor.role !== 'payer') throw new MockError(403, 'Only payers hold a mock balance.')
+        const starting = STARTING_BALANCES[actor.id] ?? DEFAULT_MOCK_BALANCE_PAISE
+        let settledDebits = 0
+        let ledgerCount = 0
+        for (const rec of payments.values()) {
+          if (rec.payer === actor.id && rec.payment.status === 'EXECUTED') {
+            settledDebits += rec.payment.amount_paise
+            ledgerCount += 1
+          }
+        }
+        return {
+          user_id: actor.id,
+          balance_paise: Math.max(0, starting - settledDebits),
+          currency: 'INR',
+          ledger_entries_count: ledgerCount,
+        }
       }
 
       if (route.startsWith('/sandbox/razorpay')) {
@@ -1009,6 +1038,16 @@ export function createMockApi(clock: () => number = Date.now) {
           transition(record, 'REJECTED', nowIso)
           recordAudit(record, actor.role, 'CONFIRM_REJECTED_SAFELOCK_OR_REVOKE', previous)
           return payment
+        }
+        const starting = STARTING_BALANCES[actor.id] ?? DEFAULT_MOCK_BALANCE_PAISE
+        let settledDebits = 0
+        for (const rec of payments.values()) {
+          if (rec.payer === actor.id && rec.payment.status === 'EXECUTED') {
+            settledDebits += rec.payment.amount_paise
+          }
+        }
+        if (starting - settledDebits < payment.amount_paise) {
+          throw new MockError(400, 'Insufficient mock account balance for payment execution')
         }
         record.confirmationKey = idempotency_key
         const previous = payment.status

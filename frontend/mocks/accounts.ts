@@ -80,24 +80,24 @@ function updateProfile(current: DemoProfile, input: Record<string, unknown>): De
 export function createDemoAccounts(clock: () => number) {
   const samplePayer = profile('demo-payer', 'payer', 'Asha Demo', 'asha@pauseguard.test', true)
   const demoStudent = {
-    ...profile('demo-student', 'payer', 'Aarav K (Student Demo)', 'aarav.student@pauseguard.test', true),
-    thresholdPaise: 150_000,
+    ...profile('demo-student', 'payer', 'Meera Nair (Student Demo)', 'meera.student@pauseguard.test', true),
+    thresholdPaise: 200_000,
   }
   const demoSalaried: DemoProfile = {
-    ...profile('demo-salaried', 'payer', 'Meera S (Salaried Demo)', 'meera.salaried@pauseguard.test', true),
-    category: 'professional',
-    thresholdPaise: 2_500_000,
+    ...profile('demo-salaried', 'payer', 'Karthik Rao (Salaried Demo)', 'karthik.salaried@pauseguard.test', true),
+    category: 'personal',
+    thresholdPaise: 3_000_000,
   }
   const demoSmallBusiness: DemoProfile = {
-    ...profile('demo-small-business', 'payer', 'Vikram R (Kavya Looms Demo)', 'vikram.looms@pauseguard.test', true),
+    ...profile('demo-small-business', 'payer', 'Kavya Textiles (Small Business Demo)', 'kavya.business@pauseguard.test', true),
     category: 'small_business',
     organization: 'Kavya Textiles',
     recurringSupplier: 'merchant_familiar',
-    thresholdPaise: 6_000_000,
+    thresholdPaise: 10_000_000,
   }
   const demoPersonal = {
-    ...profile('demo-ordinary-personal', 'payer', 'Kavitha N (Personal Demo)', 'kavitha.personal@pauseguard.test', true),
-    thresholdPaise: 1_500_000,
+    ...profile('demo-ordinary-personal', 'payer', 'Arjun Kulkarni (Personal Demo)', 'arjun.personal@pauseguard.test', true),
+    thresholdPaise: 2_500_000,
   }
   const demoColdStart: DemoProfile = {
     ...profile('demo-cold-start', 'payer', 'New Payer (Cold-Start Demo)', 'new.payer@pauseguard.test', true),
