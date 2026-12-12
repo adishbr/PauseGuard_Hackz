@@ -4,6 +4,7 @@ import type { PayerPayment } from '../types/payment.ts'
 
 export type TimeoutSignalId =
   | 'new_recipient'
+  | 'policy_amount'
   | 'high_amount'
   | 'coercion_purpose'
   | 'rapid_attempts'
@@ -14,6 +15,7 @@ export type TimeoutSignalId =
 
 const SIGNAL_CLAUSE_KEY: Record<TimeoutSignalId, MessageKey> = {
   new_recipient: 'timeoutClauseNewRecipient',
+  policy_amount: 'policyAmount',
   high_amount: 'timeoutClauseHighAmount',
   coercion_purpose: 'timeoutClauseCoercionPurpose',
   rapid_attempts: 'timeoutClauseRapidAttempts',
@@ -25,6 +27,7 @@ const SIGNAL_CLAUSE_KEY: Record<TimeoutSignalId, MessageKey> = {
 
 const SIGNAL_ORDER: readonly TimeoutSignalId[] = [
   'new_recipient',
+  'policy_amount',
   'high_amount',
   'coercion_purpose',
   'rapid_attempts',
@@ -48,7 +51,6 @@ const IGNORED_CODES: ReadonlySet<string> = new Set([
 
 const HIGH_AMOUNT_CODES: ReadonlySet<string> = new Set([
   'RC_LARGE_DEVIATION',
-  'RC_LARGE_AMOUNT_DEVIATION',
   'RC_BEHAVIORAL_BASELINE_DEVIATION',
   'RC_EXTREME_BASELINE_DEVIATION',
   'RC_MODERATE_DEVIATION',
@@ -94,18 +96,19 @@ function classifyCode(code: string): TimeoutSignalId | null {
   const normalized = code.trim()
   if (!normalized || IGNORED_CODES.has(normalized)) return null
   if (normalized === 'RC_NEW_BENEFICIARY') return 'new_recipient'
-  if (HIGH_AMOUNT_CODES.has(normalized) || normalized.includes('DEVIATION')) return 'high_amount'
+  if (normalized === 'RC_LARGE_AMOUNT_DEVIATION') return 'policy_amount'
+  if (HIGH_AMOUNT_CODES.has(normalized)) return 'high_amount'
   if (COERCION_CODES.has(normalized) || normalized.startsWith('RC_COERCION_')) {
     return 'coercion_purpose'
   }
-  if (VELOCITY_CODES.has(normalized) || normalized.includes('STRUCTURING') || normalized.includes('VELOCITY')) {
+  if (VELOCITY_CODES.has(normalized)) {
     return 'rapid_attempts'
   }
-  if (GRAPH_CODES.has(normalized) || normalized.includes('MULE') || normalized.includes('GRAPH')) {
+  if (GRAPH_CODES.has(normalized)) {
     return 'network_link'
   }
   if (normalized === 'RC_COLD_START_UNVERIFIED_HISTORY') return 'cold_start'
-  if (THRESHOLD_CODES.has(normalized) || normalized.includes('PREFERENCE')) return 'alert_threshold'
+  if (THRESHOLD_CODES.has(normalized)) return 'alert_threshold'
   if (UNUSUAL_PATTERN_CODES.has(normalized)) return 'unusual_pattern'
   return null
 }
@@ -116,17 +119,18 @@ function capitalizeFirst(text: string): string {
 }
 
 function joinClausesIntoSentence(clauses: readonly string[], locale: Locale): string {
-  if (clauses.length === 0) return ''
+  const first = clauses[0]
+  if (first === undefined) return ''
   if (locale === 'en') {
     if (clauses.length === 1) {
-      return `${capitalizeFirst(clauses[0])}.`
+      return `${capitalizeFirst(first)}.`
     }
     if (clauses.length === 2) {
-      return `${capitalizeFirst(clauses[0])}, and ${clauses[1]}.`
+      return `${capitalizeFirst(first)}, and ${clauses[1]}.`
     }
     const leading = clauses.slice(0, -1)
     const last = clauses[clauses.length - 1]
-    return `${capitalizeFirst(leading[0])}, ${leading.slice(1).join(', ')}, and ${last}.`
+    return `${capitalizeFirst(first)}, ${leading.slice(1).join(', ')}, and ${last}.`
   }
 
   const conjunction: Record<Exclude<Locale, 'en'>, string> = {

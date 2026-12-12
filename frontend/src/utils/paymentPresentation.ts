@@ -111,7 +111,7 @@ const BENIGN_BASELINE_CODES: ReadonlySet<string> = new Set([
 export const REASON_CODE_KEYS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   ['RC_NEW_BENEFICIARY', 'newRecipient'],
   ['RC_LARGE_DEVIATION', 'largeDeviation'],
-  ['RC_LARGE_AMOUNT_DEVIATION', 'largeDeviation'],
+  ['RC_LARGE_AMOUNT_DEVIATION', 'policyAmount'],
   ['RC_MODERATE_DEVIATION', 'baselineDeviationReason'],
   ['RC_SLIGHT_DEVIATION', 'baselineDeviationReason'],
   ['RC_BEHAVIORAL_BASELINE_DEVIATION', 'baselineDeviationReason'],
@@ -151,10 +151,6 @@ export function translateReasonCode(code: string, t: Translate): string {
   const mapped = REASON_CODE_KEYS.get(code)
   if (mapped) return t(mapped)
   if (code.startsWith('RC_COERCION_')) return t('coercion')
-  if (code.includes('PREFERENCE')) return t('alertPreference')
-  if (code.includes('DEVIATION')) return t('baselineDeviationReason')
-  if (code.includes('MULE') || code.includes('GRAPH')) return t('graphProximityReason')
-  if (code.includes('VELOCITY') || code.includes('STRUCTURING')) return t('velocityStructuringReason')
   if (code.startsWith('RC_')) return t('genericReason')
   return code
 }

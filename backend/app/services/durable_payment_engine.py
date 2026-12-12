@@ -89,7 +89,7 @@ from app.services.payment_guards import (
     compute_approval_snapshot_hash,
     is_topologically_allowed,
 )
-from app.services.policy_engine import evaluate_payment_policy
+from app.services.policy_engine import capture_evaluation, evaluate_payment_policy
 from app.services.transactions import transaction_scope
 
 GENESIS_HASH = "0" * 64
@@ -135,6 +135,11 @@ class DurablePaymentEngine:
 
     def get_network_edges(self) -> tuple:
         return DurablePaymentEngine._shared_network_edges
+
+    def get_payer_evaluation(self, actor: TrustedActorContext, payment_id: str) -> Optional[dict]:
+        return self.session.query(Payment.evaluation).filter(
+            Payment.id == payment_id, Payment.payer_id == actor.user_id
+        ).scalar()
 
     def get_payment_reason_codes(self, actor: TrustedActorContext, payment_id: str) -> list[str]:
         payment = self.session.query(Payment).filter(Payment.id == payment_id).one_or_none()
@@ -343,6 +348,7 @@ class DurablePaymentEngine:
             purpose=request.purpose,
             status=initial_status,
             tier=tier,
+            evaluation=capture_evaluation(effective_advisory, request.purpose, policy_res.is_hard_blocked),
             risk_score=policy_res.risk_score,
             reason_codes=list(policy_res.reason_codes),
             idempotency_key=request.idempotency_key,
@@ -1440,6 +1446,8 @@ class DurablePaymentEngine:
         new_purpose = request.purpose.strip() if request.purpose else payment.purpose
         material_changed = (new_ben != payment.beneficiary_id) or (new_amt != payment.amount_paise)
 
+        if material_changed or new_purpose != payment.purpose:
+            payment.evaluation = None
         payment.beneficiary_id = new_ben
         payment.amount_paise = new_amt
         payment.purpose = new_purpose

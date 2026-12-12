@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { demoReviewDurationHeader, parseReviewDuration } from '../../mocks/reviewPreference.ts'
 import type { ReviewDuration } from '../../mocks/reviewPreference.ts'
 import { sessionExpired } from './accountApi.ts'
@@ -192,7 +193,7 @@ export async function getAccountBalance(
 export const createPayment = (token: string, input: CreatePayment, demoReviewDuration: ReviewDuration) =>
   request('payer', token, '/payments', { body: input, demoReviewDuration })
 
-export const getPayment = (role: Role, token: string, id: string, signal: AbortSignal) =>
+export const getPayment = <R extends Role>(role: R, token: string, id: string, signal: AbortSignal) =>
   request(role, token, paymentPath(id), { id, signal })
 
 export async function listPayments(
@@ -293,6 +294,21 @@ export async function getPaymentEvents(
   }
 }
 
+const evaluationSchema = z.object({
+  advisory_score: z.number().int().min(0).max(100).optional(),
+  graph_checked: z.boolean(),
+  graph_hop_count: z.number().int().nonnegative().optional(),
+  baseline_median_paise: z.number().int().nonnegative().optional(),
+  deviation_multiple: z.number().nonnegative().optional(),
+  attempts_in_window: z.number().int().nonnegative().optional(),
+  rolling_window_minutes: z.number().int().positive().optional(),
+  structuring_suspected: z.boolean().optional(),
+  purpose_cues: z.array(z.string()).optional(),
+  transcript_coercion: z.boolean().optional(),
+})
+
+export type PaymentEvaluation = z.infer<typeof evaluationSchema>
+
 export async function getPaymentRisk(
   token: string,
   id: string,
@@ -307,9 +323,12 @@ export async function getPaymentRisk(
     })
     if (!response.ok) return null
     const data = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
-    if (!data || typeof data.payment_id !== 'string' || typeof data.tier !== 'number') return null
+    if (!data || data.payment_id !== id || typeof data.tier !== 'number') return null
+    const evaluation = evaluationSchema.safeParse(data.evaluation)
     return {
-      payment_id: data.payment_id,
+      payment_id: id,
+      risk_score: typeof data.risk_score === 'number' && Number.isFinite(data.risk_score) ? data.risk_score : undefined,
+      evaluation: evaluation.success ? evaluation.data : undefined,
       tier: data.tier,
       is_hard_blocked: Boolean(data.is_hard_blocked),
       requires_guardian: Boolean(data.requires_guardian),
@@ -341,6 +360,7 @@ export const activateBackupGuardian = (token: string, id: string) =>
   request('payer', token, `${paymentPath(id)}/fallback/backup`, { id, body: {} })
 
 export interface BackupGuardianEligibility {
+  unavailable?: boolean
   eligible: boolean
   backupGuardianId: string | null
 }
@@ -358,27 +378,28 @@ export async function getBackupGuardianEligibility(
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
-    if (!response.ok) return { eligible: false, backupGuardianId: null }
+    if (!response.ok) return { eligible: false, backupGuardianId: null, unavailable: true }
     const data = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    if (data?.has_backup_guardian === false) return { eligible: false, backupGuardianId: null }
     if (!data || data.has_backup_guardian !== true) {
-      return { eligible: false, backupGuardianId: null }
+      return { eligible: false, backupGuardianId: null, unavailable: true }
     }
     const backup = data.backup_enrollment
     if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
-      return { eligible: false, backupGuardianId: null }
+      return { eligible: false, backupGuardianId: null, unavailable: true }
     }
     const record = backup as Record<string, unknown>
     const status = typeof record.status === 'string' ? record.status : ''
     const backupId = typeof record.guardian_id === 'string' ? record.guardian_id : null
     if (status !== 'active' || !backupId) {
-      return { eligible: false, backupGuardianId: null }
+      return { eligible: false, backupGuardianId: null, unavailable: true }
     }
     if (assignedGuardianId && backupId === assignedGuardianId) {
       return { eligible: false, backupGuardianId: backupId }
     }
     return { eligible: true, backupGuardianId: backupId }
   } catch {
-    return { eligible: false, backupGuardianId: null }
+    return { eligible: false, backupGuardianId: null, unavailable: true }
   }
 }
 

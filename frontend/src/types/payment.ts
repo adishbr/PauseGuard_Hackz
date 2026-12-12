@@ -72,6 +72,8 @@ export interface PaymentEventItem {
 }
 
 export interface PaymentRiskExplanation {
+  risk_score?: number
+  evaluation?: import('../services/paymentApi.ts').PaymentEvaluation
   payment_id: string
   tier: number
   is_hard_blocked: boolean
@@ -110,5 +112,5 @@ export interface CreatePayment {
 export interface PaymentSnapshot {
   payment: PayerPayment | GuardianPayment
   serverOffset: number
-  reviewDuration: number | null
+  reviewDuration: 30 | 45 | 60 | undefined
 }

@@ -27,7 +27,7 @@ export function parsePayment(value: unknown, role: Role, id?: string) {
       (tier !== 0 && tier !== 1 && tier !== 2 && tier !== 3) ||
       !(deadline === null || (typeof deadline === 'string' && Number.isFinite(Date.parse(deadline)))) ||
       (status === 'AWAITING_GUARDIAN' && deadline === null)) return
-  const summary = { id: reference, status: status as Status, tier, guardian_deadline: deadline }
+  const summary = { id: reference, status: status as Status, tier, guardian_deadline: deadline } as const
 
   if (role === 'guardian') {
     if (typeof value.message !== 'string' || Object.keys(value).some((key) => !guardianFields.has(key))) return

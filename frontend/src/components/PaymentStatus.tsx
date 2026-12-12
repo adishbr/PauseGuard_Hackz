@@ -32,6 +32,7 @@ import { getOrCreateRetryKey } from "../utils/timeoutGuidance.ts";
 import { Icon } from "./Icon.tsx";
 import { PaymentHistoryRow } from "./PaymentHistoryRow.tsx";
 import { PaymentSteps } from "./PaymentSteps.tsx";
+import { RiskBreakdown } from './RiskBreakdown.tsx'
 import { TimeoutGuidanceCard } from "./TimeoutGuidanceCard.tsx";
 
 type Copy = readonly [MessageKey, MessageKey];
@@ -597,6 +598,7 @@ export function PaymentStatus({
 
         {isPayerFallback && paymentDetails && !disconnected && (
           <TimeoutGuidanceCard
+            key={JSON.stringify([token, paymentDetails.id, paymentDetails.version])}
             token={token}
             payment={paymentDetails}
             locale={locale}
@@ -712,6 +714,9 @@ export function PaymentStatus({
           </div>
         )}
 
+        {paymentDetails && !isPayerFallback && (
+          <RiskBreakdown token={token} payment={paymentDetails} locale={locale} />
+        )}
         {/* Why It Matters / Reason Codes (for non-fallback states; fallback uses TimeoutGuidanceCard) */}
         {paymentDetails &&
           !isPayerFallback &&

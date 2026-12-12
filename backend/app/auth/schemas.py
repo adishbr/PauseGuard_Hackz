@@ -435,6 +435,22 @@ class GuardianDashboardResponse(BaseModel):
     pending_reviews: list[RedactedPaymentView] = Field(default_factory=list)
 
 
+class PaymentEvaluation(BaseModel):
+    """Allowlisted payer evidence captured with the original policy decision."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    advisory_score: int | None = Field(None, ge=0, le=100)
+    graph_checked: bool = False
+    graph_hop_count: int | None = Field(None, ge=0)
+    baseline_median_paise: int | None = Field(None, ge=0)
+    deviation_multiple: float | None = Field(None, ge=0, allow_inf_nan=False)
+    attempts_in_window: int | None = Field(None, ge=0)
+    rolling_window_minutes: int | None = Field(None, gt=0)
+    structuring_suspected: bool | None = None
+    purpose_cues: list[str] | None = None
+    transcript_coercion: bool | None = None
+
+
 class PaymentRiskExplanationResponse(BaseModel):
     """Risk evaluation explanation for a payment."""
 
@@ -446,6 +462,8 @@ class PaymentRiskExplanationResponse(BaseModel):
     requires_guardian: bool
     requires_warning_ack: bool
     reasons: list[str] = Field(default_factory=list)
+    risk_score: int | None = None
+    evaluation: PaymentEvaluation | None = None
 
 
 # ---------------------------------------------------------------------------

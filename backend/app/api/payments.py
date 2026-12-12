@@ -334,7 +334,7 @@ def get_payment_events(
     return engine.get_payment_events(actor, payment_id)
 
 
-@router.get("/{payment_id}/risk", response_model=PaymentRiskExplanationResponse)
+@router.get("/{payment_id}/risk", response_model=PaymentRiskExplanationResponse, response_model_exclude_none=True)
 def get_payment_risk(
     payment_id: str,
     actor: Annotated[TrustedActorContext, Depends(get_current_actor)],
@@ -356,18 +356,8 @@ def get_payment_risk(
         if hasattr(engine, "get_payment_reason_codes")
         else []
     )
-    if stored_codes:
-        reasons = list(stored_codes)
-    else:
-        reasons = []
-        if view.tier == 3:
-            reasons.append("High amount or elevated risk score requires guardian review")
-        elif view.tier == 1:
-            reasons.append("Medium risk requires payer acknowledgment")
-        elif view.status == "REJECTED":
-            reasons.append("Transaction violated hard risk policy")
-        else:
-            reasons.append("Routine transaction within normal baseline")
+    # A missing decision record is not evidence of a normal baseline.
+    reasons = list(stored_codes or [])
 
     return PaymentRiskExplanationResponse(
         payment_id=payment_id,
@@ -376,6 +366,8 @@ def get_payment_risk(
         requires_guardian=(view.tier == 3),
         requires_warning_ack=(view.tier == 1),
         reasons=reasons,
+        risk_score=view.risk_score,
+        evaluation=engine.get_payer_evaluation(actor, payment_id),
     )
 
 

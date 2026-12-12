@@ -431,7 +431,7 @@ function parseStatusFilter(raw: string | null): Set<Status> | null {
     const token = part.trim().toUpperCase()
     if (!token) continue
     if (Object.hasOwn(STATUS_FILTER_GROUPS, token)) {
-      for (const s of STATUS_FILTER_GROUPS[token]) resolved.add(s)
+      for (const s of STATUS_FILTER_GROUPS[token] ?? []) resolved.add(s)
     } else if (VALID_STATUSES.has(token)) {
       resolved.add(token as Status)
     } else {
@@ -1034,6 +1034,7 @@ export function createMockApi(clock: () => number = Date.now) {
           is_hard_blocked: payment.status === 'REJECTED',
           requires_guardian: payment.tier === 3,
           requires_warning_ack: payment.tier === 1,
+          risk_score: payment.risk_score,
           reasons: payment.reason_codes.length > 0 ? payment.reason_codes : [],
         }
       }

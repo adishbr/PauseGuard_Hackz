@@ -18,6 +18,7 @@ from enum import IntEnum
 from typing import Optional
 from uuid import UUID
 
+from app.auth.schemas import PaymentEvaluation
 from intelligence.schemas.risk_signals import (
     AccountProfileType,
     RiskSignals,
@@ -392,3 +393,28 @@ def evaluate_payment_policy(
         risk_score=5,
         reason_codes=_dedupe(reasons) if reasons else default_reasons,
     )
+
+
+def capture_evaluation(signals: RiskSignals | None, purpose: str, blocked: bool) -> dict:
+    """Persist only the evidence available at decision time, never raw transcripts."""
+    details = {}
+    if not blocked:
+        details["purpose_cues"] = list(assess_purpose(purpose).reasons)
+    if isinstance(signals, RiskSignals):
+        details["advisory_score"] = signals.advisory_score
+        graph = signals.mule_graph
+        if graph.status == "evaluated":
+            details["graph_checked"] = True
+            details["graph_hop_count"] = graph.hop_distance_to_flagged_mule
+        behavior = signals.behavioral
+        if behavior.status == "evaluated":
+            details["baseline_median_paise"] = behavior.baseline_median_paise
+            details["deviation_multiple"] = behavior.deviation_multiple
+        velocity = signals.velocity
+        if velocity.status == "evaluated":
+            details["attempts_in_window"] = velocity.attempts_in_window
+            details["rolling_window_minutes"] = velocity.rolling_window_minutes
+            details["structuring_suspected"] = velocity.structuring_suspected
+        if signals.transcript.status == "evaluated":
+            details["transcript_coercion"] = signals.transcript.coercion_detected
+    return PaymentEvaluation(**details).model_dump(exclude_none=True)

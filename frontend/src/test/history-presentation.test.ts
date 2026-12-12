@@ -86,9 +86,9 @@ describe("Payment history & detail presentation invariants", () => {
       t,
     );
     expect(groups.length).toBe(2);
-    expect(groups[0].items.map((i) => i.id)).toEqual(["pg_a", "pg_b"]);
-    expect(groups[1].dateKey).toBe("unrecorded");
-    expect(groups[1].heading).toBe(t("timestampUnavailable"));
+    expect(groups[0]?.items.map((i) => i.id)).toEqual(["pg_a", "pg_b"]);
+    expect(groups[1]?.dateKey).toBe("unrecorded");
+    expect(groups[1]?.heading).toBe(t("timestampUnavailable"));
   });
 
   it("resolves catalog and scenario recipient display names cleanly", () => {

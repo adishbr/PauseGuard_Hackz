@@ -81,6 +81,16 @@ def test_timeout_moves_zero_funds_blocks_late_approval_and_supports_idempotent_r
     assert payment["status"] == "AWAITING_GUARDIAN"
     assert payment["tier"] == 3
     assert payment["debited_amount_paise"] == 0
+    path = f"/api/v2/payments/{payment['id']}/risk"
+    risk = client.get(path, headers=p_headers).json()
+    assert risk["risk_score"] == payment["risk_score"]
+    assert risk["evaluation"]["purpose_cues"] == []
+    assert "attempts_in_window" in risk["evaluation"]
+    guardian = client.get(path, headers=g_headers)
+    assert guardian.status_code == 200
+    assert "evaluation" not in guardian.json()
+    assert "risk_score" not in guardian.json()
+
     assert "RC_NEW_BENEFICIARY" in payment["reason_codes"]
 
     # Expire the 30-second deadline on the server; activate fallback

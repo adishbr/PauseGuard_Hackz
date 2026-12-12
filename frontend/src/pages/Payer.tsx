@@ -303,7 +303,7 @@ function PaymentForm({
                 <optgroup label="Synthetic profile &amp; catalog recipients">
                   {CATALOG_RECIPIENT_IDS.map((id) => (
                     <option key={id} value={id}>
-                      {DEMO_RECIPIENT_DIRECTORY[id].displayName}
+                      {DEMO_RECIPIENT_DIRECTORY[id]?.displayName ?? id}
                     </option>
                   ))}
                 </optgroup>

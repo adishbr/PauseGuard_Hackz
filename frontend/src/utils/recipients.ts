@@ -202,9 +202,10 @@ export function recipientInitials(displayName: string): string {
     .trim()
     .split(/\s+/)
     .filter((w) => /[A-Za-z0-9]/.test(w))
-  if (words.length === 0) return 'PG'
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase()
-  return (words[0][0] + words[1][0]).toUpperCase()
+  const [first, second] = words
+  if (!first) return 'PG'
+  if (!second) return first.slice(0, 2).toUpperCase()
+  return (first.charAt(0) + second.charAt(0)).toUpperCase()
 }
 
 export interface DemoPayerPersonaOption {

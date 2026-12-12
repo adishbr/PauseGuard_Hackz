@@ -75,6 +75,16 @@ def test_durable_sqlite_timeout_zero_debit_late_approval_and_idempotent_retry():
     ).json()
     assert created["status"] == "AWAITING_GUARDIAN"
     assert created["debited_amount_paise"] == 0
+    path = f"/api/v2/payments/{created['id']}/risk"
+    risk = client.get(path, headers=p_headers).json()
+    assert risk["risk_score"] == created["risk_score"]
+    assert risk["evaluation"]["purpose_cues"] == []
+    assert "attempts_in_window" in risk["evaluation"]
+    guardian = client.get(path, headers=g_headers)
+    assert guardian.status_code == 200
+    assert "evaluation" not in guardian.json()
+    assert "risk_score" not in guardian.json()
+
 
     # Backdate guardian_deadline in SQLite so server_now >= guardian_deadline
     with session_factory() as db:

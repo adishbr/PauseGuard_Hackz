@@ -9,14 +9,16 @@ import {
   paymentError,
   retryPayment,
 } from '../services/paymentApi.ts'
-import type { PayerPayment, PaymentSnapshot } from '../types/payment.ts'
+import type { PayerPayment, PaymentSnapshot, PaymentRiskExplanation } from '../types/payment.ts'
 import { buildTimeoutGuidance, getOrCreateRetryKey } from '../utils/timeoutGuidance.ts'
+import { RiskBreakdown } from './RiskBreakdown.tsx'
 import { Icon } from './Icon.tsx'
 
 export function TimeoutGuidanceCard({
   token,
   payment,
   extraReasonCodes,
+  loadedRisk,
   locale,
   showHeadlineBanner = false,
   disabled = false,
@@ -26,6 +28,7 @@ export function TimeoutGuidanceCard({
 }: {
   token: string
   payment: PayerPayment
+  loadedRisk?: PaymentRiskExplanation | null
   extraReasonCodes?: readonly string[]
   locale: Locale
   showHeadlineBanner?: boolean
@@ -35,7 +38,9 @@ export function TimeoutGuidanceCard({
   onFeedback?: (key: MessageKey) => void
 }) {
   const t = translator(locale)
-  const [backupEligible, setBackupEligible] = useState(false)
+  const [verified, setVerified] = useState(false)
+  const [backup, setBackup] = useState<'checking' | 'eligible' | 'missing' | 'same' | 'unavailable'>('checking')
+  const backupEligible = backup === 'eligible'
   const [busyAction, setBusyAction] = useState<'retry' | 'backup' | 'cancel' | null>(null)
   const [errorKey, setErrorKey] = useState<MessageKey | null>(null)
   const [statusKey, setStatusKey] = useState<MessageKey | null>(null)
@@ -61,14 +66,15 @@ export function TimeoutGuidanceCard({
 
   useEffect(() => {
     if (payment.status !== 'AWAITING_FALLBACK_REVIEW') {
-      setBackupEligible(false)
       return
     }
     const controller = new AbortController()
     void getBackupGuardianEligibility(token, payment.assigned_guardian_id, controller.signal).then(
       (res) => {
         if (!controller.signal.aborted) {
-          setBackupEligible(res.eligible)
+          if (res.unavailable) setBackup('unavailable')
+          else if (res.eligible) setBackup('eligible')
+          else setBackup(res.backupGuardianId ? 'same' : 'missing')
         }
       },
     )
@@ -78,7 +84,7 @@ export function TimeoutGuidanceCard({
   if (!guidance) return null
 
   async function handleRetry() {
-    if (inFlightRef.current || disabled) return
+    if (!verified || inFlightRef.current || disabled) return
     inFlightRef.current = true
     setBusyAction('retry')
     setErrorKey(null)
@@ -107,7 +113,7 @@ export function TimeoutGuidanceCard({
       onFeedback?.('timeoutBackupRouted')
       onCurrentPaymentUpdated?.(updated)
     } catch (err) {
-      setBackupEligible(false)
+      setBackup('unavailable')
       setErrorKey(paymentError(err).key)
     } finally {
       inFlightRef.current = false
@@ -175,6 +181,21 @@ export function TimeoutGuidanceCard({
         </ul>
       </div>
 
+      <RiskBreakdown loadedRisk={loadedRisk} token={token} payment={payment} locale={locale} />
+
+      {!backupEligible && (
+        <p className="backup-info" role="status">
+          {t(backup === 'checking' ? 'backupChecking' : backup === 'same' ? 'backupSame'
+            : backup === 'missing' ? 'backupMissing' : 'backupUnavailable')}{' '}
+          {backup !== 'checking' && <a href="/payer/enrollment">{t('manageGuardians')}</a>}
+        </p>
+      )}
+      <label className="payer-check-in">
+        <input type="checkbox" checked={verified} disabled={controlsDisabled}
+          onChange={(event) => setVerified(event.currentTarget.checked)} />
+        <span>{t('payerVerified')}</span>
+      </label>
+
       {errorKey && (
         <p className="notice timeout-guidance-feedback" role="alert">
           {t(errorKey)}
@@ -190,7 +211,7 @@ export function TimeoutGuidanceCard({
         <button
           type="button"
           className="primary timeout-retry-btn"
-          disabled={controlsDisabled}
+          disabled={controlsDisabled || !verified}
           onClick={() => void handleRetry()}
         >
           <Icon name="refresh" size={16} />
@@ -200,7 +221,7 @@ export function TimeoutGuidanceCard({
         {backupEligible && (
           <button
             type="button"
-            className="secondary timeout-backup-btn"
+            className="primary timeout-backup-btn"
             disabled={controlsDisabled}
             onClick={() => void handleBackupFailover()}
           >

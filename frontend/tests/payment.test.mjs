@@ -861,3 +861,19 @@ test('timeout moves zero funds, preserves pre-deadline approval on late browser 
 
 
 
+
+test('mock risk response keeps payer score private and omits unevaluated checks', async (t) => {
+  const { call, create } = await fixture(t)
+  const payment = await create(coerced)
+  const path = `/payments/${payment.id}/risk`
+  const payer = await call(path, demoTokens.payer)
+  const guardian = await call(path, demoTokens.guardian)
+  assert.equal(payer.code, 200)
+  assert.equal(guardian.code, 200)
+  assert.equal(typeof payer.body.risk_score, 'number')
+  assert.equal(payer.body.risk_score, payment.risk_score)
+  assert.equal('evaluation' in payer.body, false)
+  assert.equal('evaluation' in guardian.body, false)
+  assert.equal('risk_score' in guardian.body, false)
+  assert.deepEqual(guardian.body.reasons, ['Transaction flagged for secondary security review'])
+})

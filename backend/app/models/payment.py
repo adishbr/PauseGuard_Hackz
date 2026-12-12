@@ -78,6 +78,7 @@ class Payment(Base):
     )
     tier: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     risk_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    evaluation: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     reason_codes: Mapped[list] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=False, default=list
     )

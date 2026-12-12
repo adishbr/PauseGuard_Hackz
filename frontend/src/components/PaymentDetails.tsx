@@ -12,7 +12,7 @@ import {
 } from '../services/paymentApi.ts'
 import type { ApiError } from '../services/paymentApi.ts'
 import { terminalStatuses } from '../types/payment.ts'
-import type { PayerPayment, PaymentEventItem } from '../types/payment.ts'
+import type { PayerPayment, PaymentEventItem, PaymentRiskExplanation } from '../types/payment.ts'
 import {
   describeDebitOutcome,
   describeEventLabel,
@@ -26,6 +26,7 @@ import {
 import { recipientInitials } from '../utils/recipients.ts'
 import { Icon } from './Icon.tsx'
 import { PaymentStatus } from './PaymentStatus.tsx'
+import { RiskBreakdown } from './RiskBreakdown.tsx'
 import { TimeoutGuidanceCard } from './TimeoutGuidanceCard.tsx'
 
 export function PaymentDetails({
@@ -47,7 +48,8 @@ export function PaymentDetails({
   const region = languages[locale].region
   const [payment, setPayment] = useState<PayerPayment | null>(null)
   const [events, setEvents] = useState<PaymentEventItem[]>([])
-  const [extraReasons, setExtraReasons] = useState<string[]>([])
+  const [loadedRisk, setLoadedRisk] = useState<PaymentRiskExplanation | null>()
+  const extraReasons = loadedRisk?.reasons ?? []
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<ApiError | null>(null)
   const [copied, setCopied] = useState<'copied' | 'copyFallback' | null>(null)
@@ -87,11 +89,11 @@ export function PaymentDetails({
           getPaymentEvents(token, paymentId, controller.signal).catch(() => [] as PaymentEventItem[]),
           p.reason_codes.length === 0 && p.tier > 0
             ? getPaymentRisk(token, paymentId, controller.signal)
-            : Promise.resolve(null),
+            : Promise.resolve(undefined),
         ])
         if (controller.signal.aborted) return
         setEvents(loadedEvents)
-        setExtraReasons(riskInfo?.reasons ?? [])
+        setLoadedRisk(riskInfo)
         setLoading(false)
       } catch (err) {
         if (controller.signal.aborted) return
@@ -268,9 +270,11 @@ export function PaymentDetails({
         {/* Rule-Based Timeout Guidance (Consistent with Live Payment View) */}
         {isFallback && (
           <TimeoutGuidanceCard
+            key={JSON.stringify([token, payment.id, payment.version])}
             token={token}
             payment={payment}
             extraReasonCodes={extraReasons}
+            loadedRisk={loadedRisk}
             locale={locale}
             showHeadlineBanner={true}
             disabled={loading}
@@ -357,6 +361,7 @@ export function PaymentDetails({
           </div>
         </div>
 
+        {!isFallback && <RiskBreakdown loadedRisk={loadedRisk} token={token} payment={payment} locale={locale} />}
         {/* Owning Payer Risk Explanations (for non-fallback states; fallback uses TimeoutGuidanceCard) */}
         {!isFallback && effectiveReasons.length > 0 && (
           <div className="risk-context">

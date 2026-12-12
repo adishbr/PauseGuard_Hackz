@@ -648,6 +648,7 @@ def test_all_seven_demonstration_cases_end_to_end(mock_client: TestClient):
     assert c6_hop1.json()["status"] == "AWAITING_GUARDIAN"
     c6_hop1_risk = client.get(f"/api/v2/payments/{c6_hop1.json()['id']}/risk", headers=_hdr(per_token)).json()
     assert "RC_ADVISORY_MULE_GRAPH_PROXIMITY" in c6_hop1_risk["reasons"]
+    assert c6_hop1_risk["evaluation"]["graph_hop_count"] == 1
 
     c6_hop2 = client.post(
         "/api/v2/payments",
@@ -664,6 +665,7 @@ def test_all_seven_demonstration_cases_end_to_end(mock_client: TestClient):
     assert c6_hop2.json()["status"] == "AWAITING_WARNING"
     c6_hop2_risk = client.get(f"/api/v2/payments/{c6_hop2.json()['id']}/risk", headers=_hdr(per_token)).json()
     assert "RC_ADVISORY_MULE_GRAPH_ADJACENT" in c6_hop2_risk["reasons"]
+    assert c6_hop2_risk["evaluation"]["graph_hop_count"] == 2
 
     # Case 7: Payer with no history (Cold Start — `Divya Sharma`)
     c7_small = client.post(

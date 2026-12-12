@@ -26,6 +26,8 @@ REVISION_0005 = BACKEND / "migrations/versions/0005_v5_identity_otp_enrollment.p
 REVISION_0006 = BACKEND / "migrations/versions/0006_v5_appeals_retry_stepup.py"
 REVISION_0007 = BACKEND / "migrations/versions/0007_v5_notification_outbox.py"
 
+REVISION_0008 = BACKEND / "migrations/versions/0008_payment_evaluation.py"
+
 ALL_MIGRATION_TABLES = [
     "users",
     "role_bindings",
@@ -105,6 +107,9 @@ def declared_schema():
     payments_tbl.append_column(sa.Column("parent_payment_id", sa.String(length=64), nullable=True))
     payments_tbl.append_column(sa.Column("step_up_verified_at", sa.DateTime(timezone=True), nullable=True))
     sa.Index("ix_payments_parent_payment_id", payments_tbl.c.parent_payment_id, unique=False)
+    [addition] = operations("upgrade", REVISION_0008)
+    assert addition.func.attr == "add_column" and addition.args[0].value == "payments"
+    payments_tbl.append_column(declaration(addition.args[1], REVISION_0008))
     return schema
 
 
@@ -112,8 +117,9 @@ def test_single_initial_revision_and_no_configured_target():
     config = Config(str(BACKEND / "alembic.ini"))
     assert config.get_main_option("sqlalchemy.url") is None
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["0007_v5_notification_outbox"]
-    head = scripts.get_revision("head")
+    assert scripts.get_heads() == ["0008_payment_evaluation"]
+    assert scripts.get_revision("head").down_revision == "0007_v5_notification_outbox"
+    head = scripts.get_revision("0007_v5_notification_outbox")
     assert head.revision == "0007_v5_notification_outbox"
     assert head.down_revision == "0006_v5_appeals_retry_stepup"
     rev6 = scripts.get_revision("0006_v5_appeals_retry_stepup")
@@ -130,7 +136,13 @@ def test_single_initial_revision_and_no_configured_target():
     assert base.down_revision is None
     assert base.dependencies is None
     assert base.branch_labels == set()
-    assert len(list(scripts.walk_revisions())) == 7
+    assert len(list(scripts.walk_revisions())) == 8
+
+
+def test_0008_revision_matches_integration_copy():
+    assert REVISION_0008.read_bytes() == (
+        BACKEND / "tests_integration/migrations/versions/0008_payment_evaluation.py"
+    ).read_bytes()
 
 
 def test_0007_revision_matches_integration_copy():

@@ -3577,3 +3577,38 @@ html[data-theme="dark"] .app .reject {
     flex-direction: column;
   }
 }
+
+.app .risk-breakdown {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 1rem;
+  font-size: .9rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.app .risk-breakdown header, .app .risk-breakdown dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .3rem .75rem;
+}
+.app .risk-breakdown h3 { margin: 0; font-size: 1rem; }
+.app .risk-breakdown header span { font-weight: 700; }
+.app .risk-breakdown .risk-held {
+  background: #fff1bf;
+  color: #783600;
+  padding: .23rem .65rem;
+  border-radius: .75rem;
+  border: 1px solid #edb64c;
+}
+.app .risk-breakdown dl { margin: .7rem 0 0; }
+.app .risk-breakdown dl > div {
+  padding: .48rem 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.app .risk-breakdown dd { margin: 0; font-weight: 650; }
+.app .payer-check-in { display: flex; align-items: flex-start; gap: .7rem; line-height: 1.55; cursor: pointer; }
+.app .payer-check-in input[type=checkbox] { flex: none; width: 1.2rem; height: 1.2rem; margin-top: .15rem; }
+.app .backup-info a { color: inherit; text-decoration: underline; font-weight: 650; }

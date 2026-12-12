@@ -8,6 +8,7 @@
 | GET | /profile | Implemented | Authenticated | profile and notification preference |
 | POST | /payments | Implemented | Payer | create risk-evaluated mock payment; idempotency key |
 | GET | /payments/{id} | Implemented | Payer, assigned guardian | guardian gets redacted view |
+| GET | /payments/{id}/risk | Proposed additive fields | Owning payer, assigned Guardian | Payer may receive policy risk_score and decision-time evaluation. Guardian receives the existing redacted response only. |
 | POST | /payments/{id}/warning/acknowledge | Implemented | Payer | warning to `READY_TO_EXECUTE` |
 | POST | /payments/{id}/guardian/decision | Implemented | Assigned guardian | approve→ready; reject→rejected; enforce time window |
 | POST | /payments/{id}/fallback/activate | Implemented | Payer | only at/after deadline, move to `AWAITING_FALLBACK_REVIEW` |
@@ -58,3 +59,16 @@ At expiry: `AWAITING_GUARDIAN` → `AWAITING_FALLBACK_REVIEW`. Advisory response
 
 ## Unimplemented backend-wide rules
 Real auth, signed webhook verification, durable outbox, rate limiting, WebSockets, actual transaction reconciliation, separate bank/gateway state, async AI model and reliable cross-worker state transitions are planned—not disguised as implemented.
+
+### Proposed payer risk details
+
+The optional `evaluation` object records decision-time signals. It never authorizes a payment.
+Missing fields or legacy rows mean unavailable. No score denotes a probability of fraud.
+
+- `advisory_score` (0–100) is distinct from the server policy `risk_score`.
+- Only when `graph_checked` is true does an absent `graph_hop_count` mean no path found within four hops. Zero denotes the flagged node itself.
+- `baseline_median_paise` (integer), `deviation_multiple`, `attempts_in_window`, `rolling_window_minutes` and `structuring_suspected` describe the history checks.
+- `purpose_cues` contains matched rule categories. `transcript_coercion` is optional. Neither field contains raw transcript text.
+
+Durable storage requires migration `0008_payment_evaluation`. No historical backfill is inferred.
+The fallback checkbox is a payer acknowledgement. Only the existing retry endpoint may create the new risk-checked request. No state transition or execution authority is added.

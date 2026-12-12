@@ -81,7 +81,7 @@ from app.services.payment_guards import (
     guardian_timeout_target,
     require_payer_confirmation_preconditions,
 )
-from app.services.policy_engine import evaluate_payment_policy
+from app.services.policy_engine import capture_evaluation, evaluate_payment_policy
 
 
 def _build_alert(case_id: str) -> dict:
@@ -118,6 +118,7 @@ class PaymentRecord:
     updated_at: Optional[str] = None
     reason_codes: Optional[list[str]] = None
     risk_score: int = 0
+    evaluation: Optional[dict] = None
     is_synthetic: bool = True
     provenance: str = "live_mock_session"
 
@@ -186,6 +187,13 @@ class PaymentService:
         """Return stored synthetic payment-network edges."""
         with self._lock:
             return self._network_edges
+
+    def get_payer_evaluation(self, actor: TrustedActorContext, payment_id: str) -> Optional[dict]:
+        with self._lock:
+            record = self._payments.get(payment_id)
+            if record and record.payer_id == actor.user_id:
+                return record.evaluation
+            return None
 
     def get_payment_reason_codes(self, actor: TrustedActorContext, payment_id: str) -> list[str]:
         """Return policy reason codes for a payment strictly when caller holds full view access."""
@@ -370,6 +378,7 @@ class PaymentService:
                 created_at=now.isoformat(),
                 version=1,
                 reason_codes=list(policy_res.reason_codes),
+                evaluation=capture_evaluation(effective_advisory, request.purpose, policy_res.is_hard_blocked),
                 risk_score=policy_res.risk_score,
                 is_synthetic=True,
                 provenance="live_mock_session",
@@ -1128,6 +1137,8 @@ class PaymentService:
             new_purpose = request.purpose.strip() if request.purpose else record.purpose
             material_changed = (new_ben != record.beneficiary_id) or (new_amt != record.amount_paise)
 
+            if material_changed or new_purpose != record.purpose:
+                record.evaluation = None
             record.beneficiary_id = new_ben
             record.amount_paise = new_amt
             record.purpose = new_purpose
