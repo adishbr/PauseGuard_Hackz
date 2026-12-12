@@ -4,14 +4,16 @@ Endpoints:
 - POST /risk/advice: Evaluate behavioral, velocity, registry, mule graph, and transcript indicators.
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 from fastapi import APIRouter, Depends, status
 
+from app.api.payments import get_payment_engine
 from app.auth.dependencies import get_current_actor
 from app.auth.schemas import RiskAdviceRequest, RiskAdviceResponse
+from app.services.history_context import build_advisory_request_from_history
 from app.services.payment_guards import TrustedActorContext
 from intelligence.advisory.adapter import evaluate_advisory
-from intelligence.advisory.types import AdvisoryRequest, AdvisoryResponse, get_default_scoring_config
+from intelligence.advisory.types import AdvisoryResponse
 from intelligence.schemas.risk_signals import make_degraded_advisory
 
 router = APIRouter(prefix="/api/v2/risk", tags=["risk"])
@@ -21,6 +23,7 @@ router = APIRouter(prefix="/api/v2/risk", tags=["risk"])
 def get_risk_advice(
     actor: Annotated[TrustedActorContext, Depends(get_current_actor)],
     request: RiskAdviceRequest,
+    engine: Annotated[Any, Depends(get_payment_engine)],
 ) -> RiskAdviceResponse:
     """Evaluate multidimensional advisory risk signals for a proposed transaction.
 
@@ -28,18 +31,19 @@ def get_risk_advice(
     1. AI advisory signals provide decision support only.
     2. Signals CANNOT authorize, execute, or override hard payment blocks (can_authorize_payment=False).
     3. Evaluator exceptions and timeouts fail closed into schema-valid degraded responses.
+    4. Profile type and historical context are resolved from server-authoritative history for `actor.user_id`,
+       ignoring untrusted client `profile_type` claims.
     """
-    adv_req = AdvisoryRequest(
-        payment_id=request.payment_id,
-        payer_id=str(actor.user_id),
-        beneficiary_id=request.beneficiary_id,
-        amount_paise=request.amount_paise,
-        transcript_text=request.transcript_text,
-        transcript_consented=request.transcript_consented,
-        scoring_config=get_default_scoring_config(),
-    )
-
     try:
+        adv_req, _ = build_advisory_request_from_history(
+            engine,
+            payment_id=request.payment_id,
+            payer_id=actor.user_id,
+            beneficiary_id=request.beneficiary_id,
+            amount_paise=request.amount_paise,
+            transcript_text=request.transcript_text,
+            transcript_consented=request.transcript_consented,
+        )
         adv_res = evaluate_advisory(adv_req)
     except Exception:
         degraded_signals = make_degraded_advisory(
@@ -81,4 +85,3 @@ def get_risk_advice(
         evaluation_status=eval_status,
         calibration_caveat=sig.calibration_caveat,
     )
-

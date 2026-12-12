@@ -126,7 +126,7 @@ class _AdvisoryScorer:
             total_weight += self.config.registry_weight
 
         if total_weight > 0:
-            score = min(100, int(score / total_weight * 100))
+            score = min(100, int(round(score / total_weight)))
         else:
             score = 0
 

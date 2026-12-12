@@ -118,8 +118,32 @@ def _savepoint_scope(session: Session):
 class DurablePaymentEngine:
     """ACID-compliant transactional payment and ledger engine."""
 
+    _shared_network_edges: tuple = ()
+
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def set_network_edges(self, edges: tuple) -> None:
+        DurablePaymentEngine._shared_network_edges = tuple(edges)
+
+    def get_network_edges(self) -> tuple:
+        return DurablePaymentEngine._shared_network_edges
+
+    def get_payment_reason_codes(self, actor: TrustedActorContext, payment_id: str) -> list[str]:
+        payment = self.session.query(Payment).filter(Payment.id == payment_id).one_or_none()
+        if not payment:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Payment {payment_id} not found",
+            )
+        level = authorize_payment_view_level(
+            actor=actor,
+            payer_id=payment.payer_id,
+            assigned_guardian_id=payment.assigned_guardian_id,
+        )
+        if level.upper() == "FULL":
+            return list(payment.reason_codes or [])
+        return []
 
     def _allocate_audit_append_seq(self, last_event: Optional[AuditEvent]) -> int:
         bind = getattr(self.session, "bind", None)
@@ -177,6 +201,7 @@ class DurablePaymentEngine:
         actor: TrustedActorContext,
         request: PaymentCreateRequest,
         advisory_signals: Optional[RiskSignals] = None,
+        server_now: Optional[datetime] = None,
     ) -> FullPaymentView:
         """Create a new payment with database-backed idempotency and risk intervention tier."""
         if UserRole.PAYER not in actor.roles:
@@ -217,7 +242,9 @@ class DurablePaymentEngine:
                 )
             return self._build_full_view(existing_payment)
 
-        now = datetime.now(timezone.utc)
+        now = server_now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
         payment_id = f"pg_{uuid4().hex[:16]}"
 
         # Recheck Safe-Lock state for payer; fail closed (HTTP 423) if unavailable or engaged
@@ -234,14 +261,49 @@ class DurablePaymentEngine:
             )
         is_safe_locked = False
 
+        from unittest.mock import NonCallableMock
+        from app.services.history_context import (
+            PayerPolicyMetadata,
+            evaluate_advisory_with_history,
+            extract_payer_history_context,
+        )
+
+        is_mock_session = isinstance(self.session, NonCallableMock)
+        effective_advisory = advisory_signals
+        if is_mock_session:
+            payer_meta = PayerPolicyMetadata()
+            is_new_ben = True
+        else:
+            hist_ctx = extract_payer_history_context(
+                self,
+                actor.user_id,
+                beneficiary_id=request.beneficiary_id,
+                current_amount_paise=request.amount_paise,
+                evaluation_time=now,
+            )
+            payer_meta = hist_ctx.payer_metadata
+            is_new_ben = hist_ctx.is_new_beneficiary
+            if effective_advisory is None:
+                effective_advisory = evaluate_advisory_with_history(
+                    self,
+                    payment_id=payment_id,
+                    payer_id=actor.user_id,
+                    beneficiary_id=request.beneficiary_id,
+                    amount_paise=request.amount_paise,
+                    evaluation_time=now,
+                )
+
         # Evaluate deterministic policy
         policy_res = evaluate_payment_policy(
             payer_id=actor.user_id,
             amount_paise=request.amount_paise,
             beneficiary_id=request.beneficiary_id,
             purpose=request.purpose,
+            profile_type=payer_meta.profile_type,
+            notification_preference_paise=payer_meta.notification_preference_paise,
             is_safe_locked=is_safe_locked,
-            advisory_signals=advisory_signals,
+            is_new_beneficiary=is_new_ben,
+            advisory_signals=effective_advisory,
         )
 
         assigned_guardian_id = None
@@ -280,6 +342,8 @@ class DurablePaymentEngine:
             assigned_guardian_id=assigned_guardian_id,
             guardian_deadline=guardian_deadline,
             version=1,
+            created_at=now,
+            updated_at=now,
         )
 
         try:

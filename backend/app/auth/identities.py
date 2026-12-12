@@ -222,7 +222,17 @@ def resolve_synthetic_token(
 class SyntheticDemoIdentity:
     """Immutable metadata describing a known authorized synthetic demo identity."""
 
-    __slots__ = ("actor", "token", "name", "contact", "aliases", "threshold_paise", "is_admin")
+    __slots__ = (
+        "actor",
+        "token",
+        "name",
+        "contact",
+        "aliases",
+        "threshold_paise",
+        "is_admin",
+        "category",
+        "profile_key",
+    )
 
     def __init__(
         self,
@@ -233,6 +243,8 @@ class SyntheticDemoIdentity:
         aliases: tuple[str, ...],
         threshold_paise: int | None = None,
         is_admin: bool = False,
+        category: str = "personal",
+        profile_key: str | None = None,
     ) -> None:
         self.actor = actor
         self.token = token
@@ -241,6 +253,8 @@ class SyntheticDemoIdentity:
         self.aliases = aliases
         self.threshold_paise = threshold_paise
         self.is_admin = is_admin
+        self.category = category
+        self.profile_key = profile_key
 
 
 SYNTHETIC_DEMO_IDENTITIES: tuple[SyntheticDemoIdentity, ...] = (
@@ -251,6 +265,56 @@ SYNTHETIC_DEMO_IDENTITIES: tuple[SyntheticDemoIdentity, ...] = (
         contact="asha@pauseguard.test",
         aliases=("asha@pauseguard.test", "+919876543210", "9876543210", "demo-payer", "primary"),
         threshold_paise=5500000,
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_STUDENT_PAYER,
+        token=DEMO_STUDENT_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["student"].display_name,
+        contact=DEMO_PAYER_PROFILES["student"].contact,
+        aliases=DEMO_PAYER_PROFILES["student"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["student"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["student"].account_profile_type,
+        profile_key="student",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_SALARIED_PAYER,
+        token=DEMO_SALARIED_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["salaried"].display_name,
+        contact=DEMO_PAYER_PROFILES["salaried"].contact,
+        aliases=DEMO_PAYER_PROFILES["salaried"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["salaried"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["salaried"].account_profile_type,
+        profile_key="salaried",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_SMALL_BUSINESS_PAYER,
+        token=DEMO_SMALL_BUSINESS_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["small_business"].display_name,
+        contact=DEMO_PAYER_PROFILES["small_business"].contact,
+        aliases=DEMO_PAYER_PROFILES["small_business"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["small_business"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["small_business"].account_profile_type,
+        profile_key="small_business",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_ORDINARY_PERSONAL_PAYER,
+        token=DEMO_ORDINARY_PERSONAL_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["ordinary_personal"].display_name,
+        contact=DEMO_PAYER_PROFILES["ordinary_personal"].contact,
+        aliases=DEMO_PAYER_PROFILES["ordinary_personal"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["ordinary_personal"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["ordinary_personal"].account_profile_type,
+        profile_key="ordinary_personal",
+    ),
+    SyntheticDemoIdentity(
+        actor=DEMO_COLD_START_PAYER,
+        token=DEMO_COLD_START_PAYER_TOKEN,
+        name=DEMO_PAYER_PROFILES["cold_start"].display_name,
+        contact=DEMO_PAYER_PROFILES["cold_start"].contact,
+        aliases=DEMO_PAYER_PROFILES["cold_start"].aliases,
+        threshold_paise=DEMO_PAYER_PROFILES["cold_start"].notification_preference_paise,
+        category=DEMO_PAYER_PROFILES["cold_start"].account_profile_type,
+        profile_key="cold_start",
     ),
     SyntheticDemoIdentity(
         actor=SYNTHETIC_GUARDIAN,
