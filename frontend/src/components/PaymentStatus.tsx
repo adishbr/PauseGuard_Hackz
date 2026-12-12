@@ -11,6 +11,7 @@ import {
   activateFallback,
   createPaymentAppeal,
   getAccountBalance,
+  getBackupGuardianEligibility,
   guardianDecision,
   listPaymentAppeals,
   listPayments,
@@ -27,9 +28,11 @@ import {
   getRecipientName,
   translateReasonCode,
 } from "../utils/paymentPresentation.ts";
+import { getOrCreateRetryKey } from "../utils/timeoutGuidance.ts";
 import { Icon } from "./Icon.tsx";
 import { PaymentHistoryRow } from "./PaymentHistoryRow.tsx";
 import { PaymentSteps } from "./PaymentSteps.tsx";
+import { TimeoutGuidanceCard } from "./TimeoutGuidanceCard.tsx";
 
 type Copy = readonly [MessageKey, MessageKey];
 const labels: Record<Status, Copy> = {
@@ -128,6 +131,8 @@ export function PaymentStatus({
   const [priorRecipientCount, setPriorRecipientCount] = useState<number | null>(null);
   const [balancePaise, setBalancePaise] = useState<number | null>(null);
   const [actionFeedbackKey, setActionFeedbackKey] = useState<MessageKey>();
+  const [reconcilingDeadline, setReconcilingDeadline] = useState(false);
+  const [liveBackupEligible, setLiveBackupEligible] = useState(false);
 
   function acceptSnapshot(next: PaymentSnapshot) {
     accept(next);
@@ -144,7 +149,8 @@ export function PaymentStatus({
   const remaining = useRemaining(deadline, snapshot?.serverOffset ?? 0);
   const terminal = status && terminalStatuses.has(status);
   const disconnected = !terminal && Boolean(error);
-  const pendingCheck = !terminal && checking;
+  const awaitingDeadlineConfirm = status === "AWAITING_GUARDIAN" && remaining === 0;
+  const pendingCheck = !terminal && (checking || reconcilingDeadline || awaitingDeadlineConfirm);
 
   useEffect(() => {
     if (document.activeElement === document.body) heading.current?.focus();
@@ -155,12 +161,14 @@ export function PaymentStatus({
       remaining === 0 &&
       deadline &&
       !checking &&
+      !reconcilingDeadline &&
       !error &&
       !busy &&
       checkedDeadline.current !== deadline
     ) {
       checkedDeadline.current = deadline;
       if (role === "payer" && isRealBackendMode()) {
+        setReconcilingDeadline(true);
         void activateFallback(token, id)
           .then((updated) => {
             accept(updated);
@@ -168,12 +176,40 @@ export function PaymentStatus({
               onPaymentUpdated?.(updated.payment);
             }
           })
-          .catch(() => refresh());
+          .catch(() => {
+            refresh();
+            window.setTimeout(() => {
+              if (checkedDeadline.current === deadline) {
+                checkedDeadline.current = null;
+              }
+            }, 1_000);
+          })
+          .finally(() => {
+            setReconcilingDeadline(false);
+          });
       } else {
         refresh();
+        window.setTimeout(() => {
+          if (checkedDeadline.current === deadline) {
+            checkedDeadline.current = null;
+          }
+        }, 1_000);
       }
     }
-  }, [remaining, deadline, checking, error, busy, role, token, id, accept, refresh, onPaymentUpdated]);
+  }, [
+    remaining,
+    deadline,
+    checking,
+    reconcilingDeadline,
+    error,
+    busy,
+    role,
+    token,
+    id,
+    accept,
+    refresh,
+    onPaymentUpdated,
+  ]);
 
   const payerBeneficiaryId =
     role === "payer" && payment && "amount_paise" in payment ? payment.beneficiary_id : null;
@@ -231,13 +267,27 @@ export function PaymentStatus({
     return () => controller.abort();
   }, [role, token, status]);
 
+  const assignedGuardianId =
+    role === "payer" && payment && "amount_paise" in payment
+      ? (payment.assigned_guardian_id ?? null)
+      : null;
+
+  useEffect(() => {
+    if (role !== "payer" || status !== "AWAITING_GUARDIAN") {
+      setLiveBackupEligible(false);
+      return;
+    }
+    const controller = new AbortController();
+    void getBackupGuardianEligibility(token, assignedGuardianId, controller.signal).then((res) => {
+      if (!controller.signal.aborted) {
+        setLiveBackupEligible(res.eligible);
+      }
+    });
+    return () => controller.abort();
+  }, [role, token, id, status, assignedGuardianId]);
+
   const appealEligible =
-    isRealBackendMode() &&
-    role === "payer" &&
-    (status === "REJECTED" ||
-      status === "EXPIRED" ||
-      status === "FAILED" ||
-      status === "AWAITING_FALLBACK_REVIEW");
+    isRealBackendMode() && role === "payer" && status === "REJECTED";
 
   useEffect(() => {
     if (!appealEligible) return;
@@ -317,7 +367,7 @@ export function PaymentStatus({
     setV5ErrorNote("");
     setV5StatusNote("");
     try {
-      const child = await retryPayment(token, id);
+      const child = await retryPayment(token, id, getOrCreateRetryKey(id));
       if ("amount_paise" in child.payment) {
         onPaymentUpdated?.(child.payment);
       }
@@ -379,22 +429,31 @@ export function PaymentStatus({
           : status?.startsWith("AWAITING_")
             ? "caution"
             : "mint";
-  const noGuardian = status === "AWAITING_FALLBACK_REVIEW" && payment?.guardian_deadline === null;
-  const [title, description] = noGuardian
-    ? (["noGuardianTitle", "noGuardianDetail"] as const)
-    : status
-      ? role === "guardian"
-        ? (guardianLabels[status] ?? labels[status])
-        : labels[status]
-      : (["checkingStatus", "connecting"] as const);
+  const paymentDetails =
+    role === "payer" && payment && "amount_paise" in payment ? payment : undefined;
+  const isPayerFallback = role === "payer" && status === "AWAITING_FALLBACK_REVIEW";
+  const isGuardianTimeout = Boolean(
+    status === "AWAITING_FALLBACK_REVIEW" &&
+      (payment?.guardian_deadline !== null || paymentDetails?.fallback_activated_at),
+  );
+  const noGuardian = status === "AWAITING_FALLBACK_REVIEW" && !isGuardianTimeout;
+  const [title, description] =
+    role === "payer" && isGuardianTimeout
+      ? (["timeoutExpiredHeadline", "timeoutExpiredDetail"] as const)
+      : noGuardian
+        ? (["noGuardianTitle", "noGuardianDetail"] as const)
+        : status
+          ? role === "guardian"
+            ? (guardianLabels[status] ?? labels[status])
+            : labels[status]
+          : (["checkingStatus", "connecting"] as const);
   const statusDetail =
     role === "payer" && payment?.status === "REJECTED" && !payment.guardian_deadline
       ? "blockedDetail"
       : description;
   const visibleTitle = disconnected ? "unavailable" : pendingCheck ? "checkingStatus" : title;
-  const paymentDetails =
-    role === "payer" && payment && "amount_paise" in payment ? payment : undefined;
-  const help = status?.startsWith("AWAITING_") || status === "REJECTED";
+  const help =
+    (status?.startsWith("AWAITING_") && !isPayerFallback) || status === "REJECTED";
   const purpose = paymentDetails?.purpose ?? "";
 
   const totalDuration = snapshot?.reviewDuration ?? 30;
@@ -525,8 +584,8 @@ export function PaymentStatus({
           </div>
         )}
 
-        {/* Hold Notice when Review Window Closed */}
-        {status === "AWAITING_FALLBACK_REVIEW" && !disconnected && (
+        {/* Hold Notice / Rule-Based Timeout Guidance when Review Window Closed */}
+        {status === "AWAITING_FALLBACK_REVIEW" && !disconnected && role === "guardian" && (
           <div className="hold-safeguard-banner">
             <Icon name="lock" size={18} />
             <div>
@@ -534,6 +593,28 @@ export function PaymentStatus({
               <p>A timed-out review never approves or executes a transfer automatically.</p>
             </div>
           </div>
+        )}
+
+        {isPayerFallback && paymentDetails && !disconnected && (
+          <TimeoutGuidanceCard
+            token={token}
+            payment={paymentDetails}
+            locale={locale}
+            showHeadlineBanner={false}
+            disabled={disabled}
+            onFeedback={(key) => setActionFeedbackKey(key)}
+            onCurrentPaymentUpdated={(updated) => acceptSnapshot(updated)}
+            onRetried={(childSnapshot) => {
+              if ("amount_paise" in childSnapshot.payment) {
+                onPaymentUpdated?.(childSnapshot.payment);
+              }
+              if (onSelectPayment) {
+                onSelectPayment(childSnapshot.payment.id);
+              } else {
+                acceptSnapshot(childSnapshot);
+              }
+            }}
+          />
         )}
 
         {/* Transaction Ready Checklist for Final Payer Confirmation */}
@@ -631,20 +712,22 @@ export function PaymentStatus({
           </div>
         )}
 
-        {/* Why It Matters / Reason Codes */}
-        {paymentDetails && filterDisplayableReasons(paymentDetails.reason_codes).length > 0 && (
-          <div className="risk-context">
-            <div className="risk-context-head">
-              <Icon name="alertTriangle" size={16} />
-              <h3>{t("why")}</h3>
+        {/* Why It Matters / Reason Codes (for non-fallback states; fallback uses TimeoutGuidanceCard) */}
+        {paymentDetails &&
+          !isPayerFallback &&
+          filterDisplayableReasons(paymentDetails.reason_codes).length > 0 && (
+            <div className="risk-context">
+              <div className="risk-context-head">
+                <Icon name="alertTriangle" size={16} />
+                <h3>{t("why")}</h3>
+              </div>
+              <ul className="reasons">
+                {filterDisplayableReasons(paymentDetails.reason_codes).map((code) => (
+                  <li key={code}>{translateReasonCode(code, t)}</li>
+                ))}
+              </ul>
             </div>
-            <ul className="reasons">
-              {filterDisplayableReasons(paymentDetails.reason_codes).map((code) => (
-                <li key={code}>{translateReasonCode(code, t)}</li>
-              ))}
-            </ul>
-          </div>
-        )}
+          )}
 
         {help && !disconnected && (
           <details
@@ -660,7 +743,7 @@ export function PaymentStatus({
         <div
           className={`actions decision-action-dock${role === "guardian" ? " is-guardian-dock" : ""}`}
         >
-          {showActions && role === "payer" && (
+          {showActions && role === "payer" && !isPayerFallback && (
             <>
               {status === "READY_TO_EXECUTE" && (
                 <button
@@ -692,17 +775,16 @@ export function PaymentStatus({
                   {t("acknowledge")} <Icon name="arrow" size={18} />
                 </button>
               )}
-              {(status === "AWAITING_GUARDIAN" || status === "AWAITING_FALLBACK_REVIEW") &&
-                isRealBackendMode() && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={busy}
-                    onClick={() => void runBackupFailover()}
-                  >
-                    Route to Backup Guardian
-                  </button>
-                )}
+              {status === "AWAITING_GUARDIAN" && liveBackupEligible && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={disabled}
+                  onClick={() => void runBackupFailover()}
+                >
+                  {t("timeoutBackupButton")}
+                </button>
+              )}
               <button
                 type="button"
                 className="secondary stop-payment-btn"

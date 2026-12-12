@@ -72,6 +72,14 @@ class GuardianStatusResponse(BaseModel):
 
     has_guardian: bool = Field(..., description="Whether the caller has an active enrolled guardian")
     enrollment: GuardianEnrollResponse | None = Field(None, description="Active enrollment details if payer")
+    has_backup_guardian: bool = Field(
+        False,
+        description="Whether the caller has an active, opted-in backup guardian eligible for failover",
+    )
+    backup_enrollment: GuardianEnrollResponse | None = Field(
+        None,
+        description="Active backup guardian enrollment details if payer",
+    )
     guarded_payers: list[UUID] = Field(default_factory=list, description="List of payer IDs this guardian guards")
 
 

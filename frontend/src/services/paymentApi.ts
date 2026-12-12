@@ -340,6 +340,48 @@ export const verifyStepUp = (token: string, id: string, assertionToken = 'webaut
 export const activateBackupGuardian = (token: string, id: string) =>
   request('payer', token, `${paymentPath(id)}/fallback/backup`, { id, body: {} })
 
+export interface BackupGuardianEligibility {
+  eligible: boolean
+  backupGuardianId: string | null
+}
+
+export async function getBackupGuardianEligibility(
+  token: string,
+  assignedGuardianId?: string | null,
+  signal?: AbortSignal,
+): Promise<BackupGuardianEligibility> {
+  const timeout = AbortSignal.timeout(5_000)
+  try {
+    const response = await fetch('/api/v2/guardian/status', {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
+    if (!response.ok) return { eligible: false, backupGuardianId: null }
+    const data = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    if (!data || data.has_backup_guardian !== true) {
+      return { eligible: false, backupGuardianId: null }
+    }
+    const backup = data.backup_enrollment
+    if (!backup || typeof backup !== 'object' || Array.isArray(backup)) {
+      return { eligible: false, backupGuardianId: null }
+    }
+    const record = backup as Record<string, unknown>
+    const status = typeof record.status === 'string' ? record.status : ''
+    const backupId = typeof record.guardian_id === 'string' ? record.guardian_id : null
+    if (status !== 'active' || !backupId) {
+      return { eligible: false, backupGuardianId: null }
+    }
+    if (assignedGuardianId && backupId === assignedGuardianId) {
+      return { eligible: false, backupGuardianId: backupId }
+    }
+    return { eligible: true, backupGuardianId: backupId }
+  } catch {
+    return { eligible: false, backupGuardianId: null }
+  }
+}
+
 export interface V5PaymentAppeal {
   appeal_id: string
   payment_id: string
@@ -379,10 +421,15 @@ export async function createPaymentAppeal(
   return (await response.json()) as V5PaymentAppeal
 }
 
-export const retryPayment = (token: string, id: string, purpose?: string) =>
+export const retryPayment = (
+  token: string,
+  id: string,
+  idempotencyKey?: string,
+  purpose?: string,
+) =>
   request('payer', token, `${paymentPath(id)}/retry`, {
     body: {
-      idempotency_key: `retry-${id}-${Date.now()}`,
+      idempotency_key: idempotencyKey?.trim() || `retry-${id}-${crypto.randomUUID()}`,
       ...(purpose?.trim() ? { purpose: purpose.trim() } : {}),
     },
   })

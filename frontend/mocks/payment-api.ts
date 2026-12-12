@@ -658,6 +658,36 @@ export function createMockApi(clock: () => number = Date.now) {
         }
       }
 
+      if (method === 'GET' && route === '/guardian/status') {
+        if (actor.role === 'payer') {
+          const enrollment = accounts.currentEnrollment(actor.id)
+          return {
+            has_guardian: Boolean(enrollment),
+            enrollment: enrollment
+              ? {
+                  enrollment_id: enrollment.id,
+                  payer_id: actor.id,
+                  guardian_id: enrollment.guardianId ?? '',
+                  relationship: enrollment.relationship,
+                  notification_channel: 'in_app',
+                  status: 'active',
+                  enrolled_at: new Date(clock()).toISOString(),
+                }
+              : null,
+            has_backup_guardian: false,
+            backup_enrollment: null,
+            guarded_payers: [],
+          }
+        }
+        return {
+          has_guardian: false,
+          enrollment: null,
+          has_backup_guardian: false,
+          backup_enrollment: null,
+          guarded_payers: [],
+        }
+      }
+
       if (route.startsWith('/sandbox/razorpay')) {
         if (actor.role !== 'admin') throw new MockError(403, 'Forbidden: Operation requires admin role')
         if (method === 'GET' && route === '/sandbox/razorpay/config') {
@@ -1063,6 +1093,105 @@ export function createMockApi(clock: () => number = Date.now) {
         return payment
       }
       if (action === 'fallback/activate' && payment.status === 'AWAITING_FALLBACK_REVIEW') return payment
+      if (action === 'fallback/backup') {
+        throw new MockError(409, 'No active backup guardian enrolled for payer')
+      }
+      if (action === 'retry') {
+        const body = await readBody(request)
+        const { profile: payer } = accounts.authenticate(request.headers.authorization)
+        const { idempotency_key, purpose: nextPurpose } = body
+        if (!validKey(idempotency_key)) {
+          throw new MockError(422, 'A retry idempotency key is required.')
+        }
+        if (
+          payment.status !== 'AWAITING_FALLBACK_REVIEW' &&
+          payment.status !== 'FAILED' &&
+          payment.status !== 'EXPIRED' &&
+          payment.status !== 'CANCELLED'
+        ) {
+          throw new MockError(409, `Cannot retry payment in status ${payment.status}`)
+        }
+        const effectivePurpose =
+          typeof nextPurpose === 'string' && nextPurpose.trim() && Object.hasOwn(purposes, nextPurpose.trim())
+            ? nextPurpose.trim()
+            : payment.purpose
+        const input: CreatePayment = {
+          beneficiary_id: payment.beneficiary_id,
+          amount_paise: payment.amount_paise,
+          purpose: effectivePurpose,
+          idempotency_key,
+        }
+        const key = `${actor.id}:${idempotency_key}`
+        const existing = creations.get(key)
+        if (existing) {
+          if (
+            JSON.stringify(existing.input) !== JSON.stringify(input) ||
+            existing.payment.parent_payment_id !== payment.id
+          ) {
+            throw new MockError(409, 'This retry key already belongs to another request.')
+          }
+          expire(existing)
+          return snapshot(existing, actor.role)
+        }
+        const durationHint = request.headers[demoReviewDurationHeader]
+        const requestedDuration = durationHint === undefined ? defaultReviewDuration : parseReviewDuration(durationHint)
+        if (!requestedDuration) throw new MockError(422, 'Choose 30, 45, or 60 seconds for guardian review.')
+        const nowMs = clock()
+        const nowIso = new Date(nowMs).toISOString()
+        const hasPriorSettledRecipient = [...payments.values()].some(
+          (rec) =>
+            rec.payer === actor.id &&
+            rec.payment.beneficiary_id === input.beneficiary_id &&
+            rec.payment.status === 'EXECUTED' &&
+            Boolean(rec.payment.created_at && Date.parse(rec.payment.created_at) < nowMs),
+        )
+        const outcome = payer.safeLock
+          ? ({ status: 'REJECTED', tier: 3, risk_score: 100, reason_codes: ['RC_SAFE_LOCK_ENGAGED'] } as const)
+          : classify(input, hasPriorSettledRecipient)
+        const enrollment = outcome.status === 'AWAITING_GUARDIAN' ? accounts.currentEnrollment(actor.id) : undefined
+        const reviewDuration = enrollment ? requestedDuration : undefined
+        const nextStatus =
+          outcome.status === 'AWAITING_GUARDIAN' && !enrollment ? 'AWAITING_FALLBACK_REVIEW' : outcome.status
+        const reasonCodes = [...outcome.reason_codes]
+        if (nextStatus !== 'REJECTED' && payer.thresholdPaise !== null && input.amount_paise >= payer.thresholdPaise) {
+          reasonCodes.push('RC_CUSTOMER_ALERT_PREFERENCE')
+        }
+        if (!reasonCodes.includes('RETRY_OF_PARENT')) {
+          reasonCodes.push('RETRY_OF_PARENT')
+        }
+        const childPayment: PayerPayment = {
+          id: `pg_${randomUUID()}`,
+          ...outcome,
+          status: nextStatus,
+          reason_codes: reasonCodes,
+          beneficiary_id: input.beneficiary_id,
+          beneficiary_display_name: resolveRecipientDisplayName(input.beneficiary_id),
+          amount_paise: input.amount_paise,
+          purpose: input.purpose,
+          direction: 'SENT',
+          version: 1,
+          parent_payment_id: payment.id,
+          guardian_deadline: reviewDuration ? new Date(nowMs + reviewDuration * 1_000).toISOString() : null,
+          created_at: nowIso,
+          updated_at: nowIso,
+          confirmed_at: null,
+          debited_amount_paise: 0,
+          is_synthetic: true,
+          provenance: 'live_mock_session',
+        }
+        const childRecord: PaymentRecord = {
+          payment: childPayment,
+          input,
+          payer: actor.id,
+          guardian: enrollment?.guardianId ?? null,
+          enrollmentId: enrollment?.id,
+          reviewDuration,
+        }
+        payments.set(childPayment.id, childRecord)
+        creations.set(key, childRecord)
+        recordAudit(childRecord, actor.role, 'PAYMENT_SAFE_RETRY_CREATED', 'CREATED')
+        return snapshot(childRecord, actor.role)
+      }
       if (action === 'cancel' && payment.status !== 'CREATED' && !terminalStatuses.has(payment.status)) {
         const previous = payment.status
         transition(record, 'CANCELLED', new Date(clock()).toISOString())

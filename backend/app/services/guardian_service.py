@@ -287,8 +287,20 @@ class GuardianService:
         with self._lock:
             if UserRole.PAYER in actor.roles:
                 rec = self._enrollments.get(actor.user_id)
-                if rec and rec.status == "active":
-                    enrollment_resp = GuardianEnrollResponse(
+                primary_active = (
+                    rec is not None
+                    and rec.status == "active"
+                    and (actor.user_id, rec.guardian_id) not in self._suspended_links
+                )
+                backup_rec = self._backup_enrollments.get(actor.user_id)
+                backup_active = (
+                    backup_rec is not None
+                    and backup_rec.status == "active"
+                    and (actor.user_id, backup_rec.guardian_id) not in self._suspended_links
+                    and (not primary_active or backup_rec.guardian_id != rec.guardian_id)
+                )
+                enrollment_resp = (
+                    GuardianEnrollResponse(
                         enrollment_id=str(rec.enrollment_id),
                         payer_id=rec.payer_id,
                         guardian_id=rec.guardian_id,
@@ -297,14 +309,27 @@ class GuardianService:
                         status="active",
                         enrolled_at=rec.enrolled_at,
                     )
-                    return GuardianStatusResponse(
-                        has_guardian=True,
-                        enrollment=enrollment_resp,
-                        guarded_payers=[],
+                    if primary_active and rec is not None
+                    else None
+                )
+                backup_resp = (
+                    GuardianEnrollResponse(
+                        enrollment_id=str(backup_rec.enrollment_id),
+                        payer_id=backup_rec.payer_id,
+                        guardian_id=backup_rec.guardian_id,
+                        relationship=backup_rec.relationship,
+                        notification_channel=backup_rec.notification_channel,
+                        status="active",
+                        enrolled_at=backup_rec.enrolled_at,
                     )
+                    if backup_active and backup_rec is not None
+                    else None
+                )
                 return GuardianStatusResponse(
-                    has_guardian=False,
-                    enrollment=None,
+                    has_guardian=bool(primary_active or backup_active),
+                    enrollment=enrollment_resp or backup_resp,
+                    has_backup_guardian=bool(backup_active),
+                    backup_enrollment=backup_resp,
                     guarded_payers=[],
                 )
 

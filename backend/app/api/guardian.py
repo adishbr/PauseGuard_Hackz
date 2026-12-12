@@ -68,7 +68,7 @@ def get_guardian_status(
         from app.models.identity import GuardianInvitation
 
         if UserRole.PAYER in actor.roles:
-            inv = (
+            active_invs = (
                 db_session.query(GuardianInvitation)
                 .filter(
                     GuardianInvitation.payer_id == actor.user_id,
@@ -76,22 +76,50 @@ def get_guardian_status(
                     GuardianInvitation.guardian_user_id.isnot(None),
                 )
                 .order_by(GuardianInvitation.role_slot.asc())
-                .first()
+                .all()
             )
-            if inv is not None and inv.guardian_user_id is not None:
-                return GuardianStatusResponse(
-                    has_guardian=True,
-                    enrollment=GuardianEnrollResponse(
-                        enrollment_id=str(inv.id),
-                        payer_id=inv.payer_id,
-                        guardian_id=inv.guardian_user_id,
-                        relationship=inv.relationship_label,
-                        notification_channel=inv.notification_channel,
-                        status="active",
-                        enrolled_at=(inv.accepted_at or inv.created_at).isoformat(),
+            if active_invs:
+                primary_inv = next((i for i in active_invs if i.role_slot == "primary"), None)
+                backup_inv = next(
+                    (
+                        i
+                        for i in active_invs
+                        if i.role_slot == "backup"
+                        and (primary_inv is None or i.guardian_user_id != primary_inv.guardian_user_id)
                     ),
-                    guarded_payers=[],
+                    None,
                 )
+                chosen = primary_inv or backup_inv
+                if chosen is not None and chosen.guardian_user_id is not None:
+                    primary_resp = GuardianEnrollResponse(
+                        enrollment_id=str(chosen.id),
+                        payer_id=chosen.payer_id,
+                        guardian_id=chosen.guardian_user_id,
+                        relationship=chosen.relationship_label,
+                        notification_channel=chosen.notification_channel,
+                        status="active",
+                        enrolled_at=(chosen.accepted_at or chosen.created_at).isoformat(),
+                    )
+                    backup_resp = (
+                        GuardianEnrollResponse(
+                            enrollment_id=str(backup_inv.id),
+                            payer_id=backup_inv.payer_id,
+                            guardian_id=backup_inv.guardian_user_id,
+                            relationship=backup_inv.relationship_label,
+                            notification_channel=backup_inv.notification_channel,
+                            status="active",
+                            enrolled_at=(backup_inv.accepted_at or backup_inv.created_at).isoformat(),
+                        )
+                        if backup_inv is not None and backup_inv.guardian_user_id is not None
+                        else None
+                    )
+                    return GuardianStatusResponse(
+                        has_guardian=True,
+                        enrollment=primary_resp,
+                        has_backup_guardian=(backup_resp is not None),
+                        backup_enrollment=backup_resp,
+                        guarded_payers=[],
+                    )
         if UserRole.GUARDIAN in actor.roles:
             invs = (
                 db_session.query(GuardianInvitation)

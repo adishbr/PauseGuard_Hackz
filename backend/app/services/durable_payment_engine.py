@@ -18,6 +18,13 @@ import json
 from typing import Dict, List, Optional, Union
 from uuid import UUID, uuid4
 
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize SQLAlchemy datetime values (which SQLite returns naive) to UTC-aware datetimes."""
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
 from fastapi import HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -432,11 +439,12 @@ class DurablePaymentEngine:
         if level.upper() == "FULL":
             return self._build_full_view(payment)
         elif level.upper() == "REDACTED":
+            deadline_utc = _as_utc(payment.guardian_deadline)
             return RedactedPaymentView(
                 id=payment.id,
                 status=payment.status,
                 tier=payment.tier,
-                guardian_deadline=payment.guardian_deadline.isoformat() if payment.guardian_deadline else None,
+                guardian_deadline=deadline_utc.isoformat() if deadline_utc else None,
                 message="PauseGuard security review required: Please review this transaction.",
             )
         else:
@@ -493,14 +501,15 @@ class DurablePaymentEngine:
             )
 
         now = datetime.now(timezone.utc)
-        if payment.guardian_deadline and now >= payment.guardian_deadline:
+        deadline_utc = _as_utc(payment.guardian_deadline)
+        if deadline_utc and now >= deadline_utc:
             payment.status = PaymentStatus.AWAITING_FALLBACK_REVIEW.value
             payment.version += 1
             self._append_audit_event(
                 event_type="GUARDIAN_DEADLINE_EXPIRED",
                 actor=actor,
                 payment_id=payment.id,
-                payload={"deadline": payment.guardian_deadline.isoformat()},
+                payload={"deadline": deadline_utc.isoformat()},
             )
             return GuardianLateDecisionOutcome(
                 payment_id=payment.id,
@@ -572,7 +581,8 @@ class DurablePaymentEngine:
             )
 
         now = datetime.now(timezone.utc)
-        if payment.guardian_deadline and now < payment.guardian_deadline:
+        deadline_utc = _as_utc(payment.guardian_deadline)
+        if deadline_utc and now < deadline_utc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Guardian review window has not expired yet",
@@ -995,17 +1005,17 @@ class DurablePaymentEngine:
             confirmed_at = None
 
         created_at_str = (
-            payment.created_at.isoformat()
+            _as_utc(payment.created_at).isoformat()
             if isinstance(payment.created_at, datetime)
             else (payment.created_at if isinstance(payment.created_at, str) and payment.created_at else None)
         )
         updated_at_str = (
-            payment.updated_at.isoformat()
+            _as_utc(payment.updated_at).isoformat()
             if isinstance(payment.updated_at, datetime)
             else (payment.updated_at if isinstance(payment.updated_at, str) and payment.updated_at else created_at_str)
         )
         guardian_deadline_str = (
-            payment.guardian_deadline.isoformat()
+            _as_utc(payment.guardian_deadline).isoformat()
             if isinstance(payment.guardian_deadline, datetime)
             else (payment.guardian_deadline if isinstance(payment.guardian_deadline, str) else None)
         )
@@ -1047,11 +1057,12 @@ class DurablePaymentEngine:
         )
 
     def _build_redacted_view(self, payment: Payment) -> RedactedPaymentView:
+        deadline_utc = _as_utc(payment.guardian_deadline)
         return RedactedPaymentView(
             id=payment.id,
             status=payment.status,
             tier=payment.tier,
-            guardian_deadline=payment.guardian_deadline.isoformat() if payment.guardian_deadline else None,
+            guardian_deadline=deadline_utc.isoformat() if deadline_utc else None,
             message="PauseGuard security review required: Please review this transaction.",
         )
 
@@ -1544,6 +1555,11 @@ class DurablePaymentEngine:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="No active backup guardian enrolled for payer",
             )
+        if payment.assigned_guardian_id == backup_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Backup guardian is already assigned to this payment",
+            )
         now = datetime.now(timezone.utc)
         new_deadline = now + timedelta(seconds=30)
         payment.assigned_guardian_id = backup_id
@@ -1763,15 +1779,30 @@ class DurablePaymentEngine:
         )
         view = self.create_payment(actor, child_req, advisory_signals=advisory_signals)
         child = self.session.scalars(payment_for_update(view.id)).one()
+        if child.parent_payment_id is not None and child.parent_payment_id != parent.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Retry idempotency key already belongs to another parent payment",
+            )
+        if child.parent_payment_id == parent.id:
+            return self._build_full_view(child)
+
         child.parent_payment_id = parent.id
-        child.reason_codes = list({*(parent.reason_codes or []), "RETRY_OF_PARENT"})
+        child.reason_codes = list(
+            dict.fromkeys([*(child.reason_codes or []), "RETRY_OF_PARENT"])
+        )
         self.session.flush()
+        enriched_view = self._build_full_view(child)
+        existing_idem = self.session.scalars(idempotency_record_for_update(request.idempotency_key)).one_or_none()
+        if existing_idem is not None:
+            existing_idem.response_body = enriched_view.model_dump()
+            self.session.flush()
         self._append_audit_event(
             event_type="PAYMENT_SAFE_RETRY_CREATED",
             actor=actor,
             payment_id=child.id,
             payload={"parent_payment_id": parent.id},
         )
-        return self._build_full_view(child)
+        return enriched_view
 
 

@@ -797,5 +797,67 @@ test('standalone mock supports payer history filtering, personas, cold-start emp
   assert.equal((await call('/payments?q=FreshMart', demoTokens.guardian)).code, 403)
 })
 
+test('timeout moves zero funds, preserves pre-deadline approval on late browser check, and retries idempotently', async (t) => {
+  const { call, create, advance } = await fixture(t)
+
+  const initialBal = (await call('/account/balance', demoTokens.payer)).body.balance_paise
+  const statusRes = await call('/guardian/status', demoTokens.payer)
+  assert.equal(statusRes.code, 200)
+  assert.equal(statusRes.body.has_guardian, true)
+  assert.equal(statusRes.body.has_backup_guardian, false)
+
+  // Case A: 30s timeout moves zero funds, rejects late approval, keeps parent unpaid on idempotent retry
+  const timedOut = await create({ ...coerced, idempotency_key: 'timeout-case-a' })
+  assert.equal(timedOut.status, 'AWAITING_GUARDIAN')
+  advance(30_000)
+
+  const lateApproval = await call(`/payments/${timedOut.id}/guardian/decision`, demoTokens.guardian, {
+    decision: 'approve',
+  })
+  assert.equal(lateApproval.code, 409)
+
+  const afterTimeout = await call(`/payments/${timedOut.id}`, demoTokens.payer)
+  assert.equal(afterTimeout.body.status, 'AWAITING_FALLBACK_REVIEW')
+  assert.equal(afterTimeout.body.debited_amount_paise, 0)
+  assert.equal((await call('/account/balance', demoTokens.payer)).body.balance_paise, initialBal)
+
+  // Repeated taps with the same retry idempotency key create only one child request and leave parent unpaid
+  const retryBody = { idempotency_key: 'retry:timeout-case-a:tap-key-1' }
+  const [retry1, retry2] = await Promise.all([
+    call(`/payments/${timedOut.id}/retry`, demoTokens.payer, retryBody),
+    call(`/payments/${timedOut.id}/retry`, demoTokens.payer, retryBody),
+  ])
+  assert.equal(retry1.code, 200)
+  assert.equal(retry2.code, 200)
+  assert.equal(retry1.body.id, retry2.body.id)
+  assert.notEqual(retry1.body.id, timedOut.id)
+  assert.equal(retry1.body.parent_payment_id, timedOut.id)
+  assert.equal(retry1.body.status, 'AWAITING_GUARDIAN')
+  assert.ok(retry1.body.reason_codes.includes('RETRY_OF_PARENT'))
+
+  const originalStillUnpaid = await call(`/payments/${timedOut.id}`, demoTokens.payer)
+  assert.equal(originalStillUnpaid.body.status, 'AWAITING_FALLBACK_REVIEW')
+  assert.equal(originalStillUnpaid.body.debited_amount_paise, 0)
+  assert.equal((await call('/account/balance', demoTokens.payer)).body.balance_paise, initialBal)
+
+  // Case B: Approval accepted before deadline (t=28s) remains valid even if browser checks after 30s
+  const approvedEarly = await create({ ...coerced, idempotency_key: 'pre-deadline-case-b' })
+  advance(28_000)
+  const validApproval = await call(`/payments/${approvedEarly.id}/guardian/decision`, demoTokens.guardian, {
+    decision: 'approve',
+  })
+  assert.equal(validApproval.code, 200)
+  assert.equal(validApproval.body.status, 'READY_TO_EXECUTE')
+
+  // Browser countdown hits 0 three seconds later and sends fallback/activate + GET
+  advance(3_000)
+  const lateFallback = await call(`/payments/${approvedEarly.id}/fallback/activate`, demoTokens.payer, {})
+  assert.equal(lateFallback.code, 409)
+  const refreshed = await call(`/payments/${approvedEarly.id}`, demoTokens.payer)
+  assert.equal(refreshed.body.status, 'READY_TO_EXECUTE')
+  assert.equal(refreshed.body.debited_amount_paise, 0)
+})
+
+
 
 

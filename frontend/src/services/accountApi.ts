@@ -45,7 +45,7 @@ async function request<T>(basePath: string, path: string, token?: string, body?:
   const data = contentType.includes('application/json') ? await response.json().catch(() => undefined) : undefined
   if (response.status === 401 && token) window.dispatchEvent(new CustomEvent(sessionExpired, { detail: token }))
   if (!response.ok || !data) {
-    if (!isRealBackendMode() && (response.status === 404 || !contentType.includes('application/json'))) {
+    if (!isRealBackendMode() && !contentType.includes('application/json')) {
       throw new AccountError(
         response.status || 404,
         'The local demo server (/__pauseguard/demo) is not available on this host. Run locally with "npm run dev" or connect a FastAPI backend.',

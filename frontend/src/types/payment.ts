@@ -40,6 +40,7 @@ export interface PayerPayment extends PaymentSummary {
   risk_score: number
   reason_codes: string[]
   version: number
+  assigned_guardian_id?: string | null
   parent_payment_id?: string | null
   step_up_verified?: boolean
   created_at?: string | null

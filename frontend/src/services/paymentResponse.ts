@@ -67,6 +67,9 @@ export function parsePayment(value: unknown, role: Role, id?: string) {
   if (value.direction === 'SENT' || value.direction === null) {
     parsed.direction = value.direction
   }
+  if (typeof value.assigned_guardian_id === 'string' || value.assigned_guardian_id === null) {
+    parsed.assigned_guardian_id = value.assigned_guardian_id
+  }
   if (typeof value.parent_payment_id === 'string' || value.parent_payment_id === null) {
     parsed.parent_payment_id = value.parent_payment_id
   }

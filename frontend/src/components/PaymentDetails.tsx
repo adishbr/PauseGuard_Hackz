@@ -4,6 +4,7 @@ import type { Locale } from '../locales/messages.ts'
 import { isRealBackendMode } from '../services/backendMode.ts'
 import { formatRupees } from '../services/demoSession.ts'
 import {
+  activateFallback,
   getPayment,
   getPaymentEvents,
   getPaymentRisk,
@@ -25,6 +26,7 @@ import {
 import { recipientInitials } from '../utils/recipients.ts'
 import { Icon } from './Icon.tsx'
 import { PaymentStatus } from './PaymentStatus.tsx'
+import { TimeoutGuidanceCard } from './TimeoutGuidanceCard.tsx'
 
 export function PaymentDetails({
   token,
@@ -63,8 +65,21 @@ export function PaymentDetails({
 
     void (async () => {
       try {
-        const snapshot = await getPayment('payer', token, paymentId, controller.signal)
+        let snapshot = await getPayment('payer', token, paymentId, controller.signal)
         if (controller.signal.aborted) return
+        if (
+          isRealBackendMode() &&
+          snapshot.payment.status === 'AWAITING_GUARDIAN' &&
+          snapshot.payment.guardian_deadline &&
+          Date.parse(snapshot.payment.guardian_deadline) <= Date.now() + snapshot.serverOffset
+        ) {
+          try {
+            snapshot = await activateFallback(token, paymentId)
+          } catch {
+            snapshot = await getPayment('payer', token, paymentId, controller.signal)
+          }
+          if (controller.signal.aborted) return
+        }
         const p = snapshot.payment
         setPayment(p)
 
@@ -88,6 +103,15 @@ export function PaymentDetails({
     return () => controller.abort()
   }, [token, paymentId, reloadTick])
 
+  useEffect(() => {
+    if (payment?.status !== 'AWAITING_GUARDIAN' || !payment.guardian_deadline) return
+    const msUntilDeadline = Math.max(250, Date.parse(payment.guardian_deadline) - Date.now() + 300)
+    const timer = window.setTimeout(() => {
+      reload()
+    }, msUntilDeadline)
+    return () => window.clearTimeout(timer)
+  }, [payment?.id, payment?.status, payment?.guardian_deadline, reload])
+
   async function copyReference(ref: string) {
     try {
       await navigator.clipboard.writeText(ref)
@@ -98,14 +122,12 @@ export function PaymentDetails({
   }
 
   const isTerminal = payment ? terminalStatuses.has(payment.status) : false
+  const isFallback = payment?.status === 'AWAITING_FALLBACK_REVIEW'
   const canManageLive = Boolean(
     payment &&
+      !isFallback &&
       ((!isTerminal && payment.status !== 'CREATED') ||
-        (isRealBackendMode() &&
-          (payment.status === 'REJECTED' ||
-            payment.status === 'EXPIRED' ||
-            payment.status === 'FAILED' ||
-            payment.status === 'AWAITING_FALLBACK_REVIEW'))),
+        (isRealBackendMode() && payment.status === 'REJECTED')),
   )
 
   if (loading && !payment) {
@@ -162,6 +184,9 @@ export function PaymentDetails({
     payment.confirmed_at ?? payment.decision_recorded_at ?? payment.fallback_activated_at ?? null
   const outcomeFormatted = formatTimestamp(outcomeIso, locale)
   const isSeededSynthetic = payment.provenance === 'synthetic_90d_history_seed'
+  const isGuardianTimeout = Boolean(
+    isFallback && (payment.guardian_deadline !== null || payment.fallback_activated_at),
+  )
   const effectiveReasons = filterDisplayableReasons(
     payment.reason_codes.length > 0 ? payment.reason_codes : extraReasons,
   )
@@ -199,7 +224,9 @@ export function PaymentDetails({
                 <span className="pill neutral">{t(tierLabels[payment.tier])}</span>
               </div>
               <h2 id="payment-detail-heading">{recipientName}</h2>
-              <p className="history-detail-status-copy">{t(meta.detailKey)}</p>
+              <p className="history-detail-status-copy">
+                {isGuardianTimeout ? t('timeoutExpiredHeadline') : t(meta.detailKey)}
+              </p>
             </div>
           </div>
         </div>
@@ -222,10 +249,44 @@ export function PaymentDetails({
             <span className="detail-amount-label">{t('debitedOutcome')}</span>
             <strong className="detail-outcome-value">{debitOutcome.headline}</strong>
             <span className="detail-outcome-sub">
-              {payment.status === 'EXECUTED' ? t('executedTitle') : t(meta.titleKey)}
+              {payment.status === 'EXECUTED'
+                ? t('executedTitle')
+                : isGuardianTimeout
+                  ? t('timeoutExpiredHeadline')
+                  : t(meta.titleKey)}
             </span>
           </div>
         </div>
+
+        {loading && (
+          <p className="inline-progress" role="status">
+            <span className="spinner" aria-hidden="true" />
+            <span>{t('checkingStatus')}</span>
+          </p>
+        )}
+
+        {/* Rule-Based Timeout Guidance (Consistent with Live Payment View) */}
+        {isFallback && (
+          <TimeoutGuidanceCard
+            token={token}
+            payment={payment}
+            extraReasonCodes={extraReasons}
+            locale={locale}
+            showHeadlineBanner={true}
+            disabled={loading}
+            onCurrentPaymentUpdated={(updated) => {
+              if ('amount_paise' in updated.payment) {
+                setPayment(updated.payment)
+              }
+              reload()
+              onPaymentChanged?.()
+            }}
+            onRetried={(childSnapshot) => {
+              onPaymentChanged?.()
+              onSelectPayment(childSnapshot.payment.id)
+            }}
+          />
+        )}
 
         {/* Seeded Synthetic Provenance Banner */}
         {isSeededSynthetic && (
@@ -296,8 +357,8 @@ export function PaymentDetails({
           </div>
         </div>
 
-        {/* Owning Payer Risk Explanations */}
-        {effectiveReasons.length > 0 && (
+        {/* Owning Payer Risk Explanations (for non-fallback states; fallback uses TimeoutGuidanceCard) */}
+        {!isFallback && effectiveReasons.length > 0 && (
           <div className="risk-context">
             <div className="risk-context-head">
               <Icon name="alertTriangle" size={16} />

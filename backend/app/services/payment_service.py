@@ -1226,11 +1226,17 @@ class PaymentService:
                     status_code=status.HTTP_409_CONFLICT,
                     detail="No active backup guardian enrolled for payer",
                 )
+            if record.assigned_guardian_id == backup_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Backup guardian is already assigned to this payment",
+                )
             now = datetime.now(timezone.utc)
             new_deadline = now + timedelta(seconds=30)
             record.assigned_guardian_id = backup_id
             record.status = PaymentStatus.AWAITING_GUARDIAN
             record.guardian_deadline = new_deadline
+            record.updated_at = now.isoformat()
             record.version += 1
             return BackupGuardianActivateResponse(
                 payment_id=record.id,
@@ -1375,8 +1381,28 @@ class PaymentService:
         view = self.create_payment(actor, child_req, advisory_signals=advisory_signals)
         with self._lock:
             child = self._payments[view.id]
+            if child.parent_payment_id is not None and child.parent_payment_id != parent.id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Retry idempotency key already belongs to another parent payment",
+                )
+            if child.parent_payment_id == parent.id:
+                return self._build_full_view_from_record(child)
             child.parent_payment_id = parent.id
-            child.reason_codes = list({*(parent.reason_codes or []), "RETRY_OF_PARENT"})
+            child.reason_codes = list(
+                dict.fromkeys([*(child.reason_codes or []), "RETRY_OF_PARENT"])
+            )
+            self.get_audit_chain().append(
+                "PAYMENT_SAFE_RETRY_CREATED",
+                {
+                    "payment_id": child.id,
+                    "parent_payment_id": parent.id,
+                    "payer_id": str(actor.user_id),
+                    "amount_paise": child.amount_paise,
+                    "status": child.status.value,
+                    "is_synthetic": True,
+                },
+            )
             return self._build_full_view_from_record(child)
 
 
