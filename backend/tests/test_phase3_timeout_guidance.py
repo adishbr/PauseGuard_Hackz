@@ -90,6 +90,16 @@ def test_timeout_moves_zero_funds_blocks_late_approval_and_supports_idempotent_r
     assert guardian.status_code == 200
     assert "evaluation" not in guardian.json()
     assert "risk_score" not in guardian.json()
+    review_path = f"/api/v2/payments/{payment['id']}/guardian-review"
+    review = client.get(review_path, headers=g_headers)
+    assert review.status_code == 200, review.text
+    assert review.json()["amount_paise"] == payment["amount_paise"]
+    assert review.json()["purpose"] == payment["purpose"]
+    assert review.json()["evaluation"] == risk["evaluation"]
+    assert "beneficiary_id" not in review.json()
+    assert client.get(review_path, headers=p_headers).status_code == 403
+    assert client.get(review_path).status_code == 401
+
 
     assert "RC_NEW_BENEFICIARY" in payment["reason_codes"]
 
@@ -279,6 +289,10 @@ def test_backup_guardian_status_and_failover_prevent_self_reroute():
     assert routed.status_code == 200, routed.text
     assert routed.json()["status"] == "AWAITING_GUARDIAN"
     assert routed.json()["assigned_guardian_id"] == backup_gid
+    details_path = f"/api/v2/payments/{created['id']}/guardian-review"
+    assert client.get(details_path, headers={"Authorization": f"Bearer {g_primary['token']}"}).status_code == 403
+    assert client.get(details_path, headers={"Authorization": f"Bearer {g_backup['token']}"}).status_code == 200
+
 
     # If backup guardian also times out, cannot re-route backup to itself
     _backdate_deadline(created["id"], seconds_ago=2)

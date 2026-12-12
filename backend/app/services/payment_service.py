@@ -188,6 +188,23 @@ class PaymentService:
         with self._lock:
             return self._network_edges
 
+    def get_guardian_review_details(self, actor: TrustedActorContext, payment_id: str) -> dict:
+        """Expanded review details only for the currently assigned Guardian."""
+        if UserRole.GUARDIAN not in actor.roles:
+            raise HTTPException(status_code=403, detail="Assigned Guardian access required")
+        with self._lock:
+            record = self._payments.get(payment_id)
+            if record is None or str(record.assigned_guardian_id) != str(actor.user_id):
+                raise HTTPException(status_code=403, detail="Assigned Guardian access required")
+            return {
+                "payment_id": payment_id,
+                "amount_paise": record.amount_paise,
+                "purpose": record.purpose,
+                "risk_score": record.risk_score,
+                "reason_codes": list(record.reason_codes or []),
+                "evaluation": record.evaluation,
+            }
+
     def get_payer_evaluation(self, actor: TrustedActorContext, payment_id: str) -> Optional[dict]:
         with self._lock:
             record = self._payments.get(payment_id)

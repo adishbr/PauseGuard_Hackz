@@ -877,3 +877,19 @@ test('mock risk response keeps payer score private and omits unevaluated checks'
   assert.equal('risk_score' in guardian.body, false)
   assert.deepEqual(guardian.body.reasons, ['Transaction flagged for secondary security review'])
 })
+
+test('expanded Guardian review exposes only assigned payment amount, purpose and risk', async (t) => {
+  const { call, create } = await fixture(t)
+  const payment = await create(coerced)
+  const path = `/payments/${payment.id}/guardian-review`
+  const result = await call(path, demoTokens.guardian)
+  assert.equal(result.code, 200)
+  assert.equal(result.body.amount_paise, payment.amount_paise)
+  assert.equal(result.body.purpose, payment.purpose)
+  assert.equal(result.body.risk_score, payment.risk_score)
+  assert.equal('beneficiary_id' in result.body, false)
+  assert.equal('balance_paise' in result.body, false)
+  assert.equal((await call(path, demoTokens.payer)).code, 403)
+  assert.equal((await call(path, 'pauseguard-demo-unassigned-guardian')).code, 404)
+  assert.equal((await call(path, 'invalid')).code, 401)
+})

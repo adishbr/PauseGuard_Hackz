@@ -560,11 +560,11 @@ export function Workspace() {
                       <p>
                         {session.profile.sample
                           ? t("privacyNote")
-                          : "Guardian enrollment requires explicit acceptance. Payment details stay with the payer."}
+                          : t("privacyNote")}
                       </p>
                       <div className="privacy-pills" aria-label="Redacted fields">
                         <span>Recipient private</span>
-                        <span>Amount private</span>
+                        <span>{t("guardianSharedDetails")}</span>
                         <span>Hold on timeout</span>
                       </div>
                     </section>

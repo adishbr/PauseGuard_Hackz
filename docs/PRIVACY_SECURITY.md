@@ -32,3 +32,16 @@
 Authentic identity provider, phishing-resistant MFA where appropriate, verified guardian enrollment, per-object authorization, CSRF protection for cookie auth, origin checks, input validation, rate limits, secrets manager, server-side event logs, least-privilege service roles, encrypt in transit/at rest, backup/restore, monitoring and incident response, independent penetration testing and secure coding practices.
 
 **No system is unhackable**; these controls reduce and detect risk. The starter demo's bearer tokens are not a real identity solution and must NOT be exposed to the public Internet.
+
+## Assigned Guardian review disclosure update
+
+At Adish's request, the assigned Guardian review screen now shows the exact mock
+amount, selected purpose and recorded risk signals through
+`GET /api/v2/payments/{id}/guardian-review`. This supersedes the earlier rule
+that amount and purpose stay exclusively in the payer workspace.
+
+Server authorization requires the current assignment. Reassigning to a backup
+revokes the former Guardian's access. Notification payloads and the existing
+redacted payment view remain minimal. Recipient identity, raw transcripts,
+account balances and credentials are excluded from this new response.
+This disclosure adds no execution or confirmation authority.

@@ -334,6 +334,15 @@ def get_payment_events(
     return engine.get_payment_events(actor, payment_id)
 
 
+@router.get("/{payment_id}/guardian-review")
+def get_guardian_review_details(
+    payment_id: str,
+    actor: Annotated[TrustedActorContext, Depends(get_current_actor)],
+    engine: Annotated[Any, Depends(get_payment_engine)],
+) -> dict:
+    return engine.get_guardian_review_details(actor, payment_id)
+
+
 @router.get("/{payment_id}/risk", response_model=PaymentRiskExplanationResponse, response_model_exclude_none=True)
 def get_payment_risk(
     payment_id: str,

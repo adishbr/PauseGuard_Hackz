@@ -72,3 +72,12 @@ Missing fields or legacy rows mean unavailable. No score denotes a probability o
 
 Durable storage requires migration `0008_payment_evaluation`. No historical backfill is inferred.
 The fallback checkbox is a payer acknowledgement. Only the existing retry endpoint may create the new risk-checked request. No state transition or execution authority is added.
+
+### Assigned Guardian review details
+
+`GET /payments/{id}/guardian-review` returns `payment_id`,
+integer `amount_paise`, `purpose`, policy `risk_score`, `reason_codes`
+and optional decision-time `evaluation` only to the currently assigned Guardian.
+The owning payer uses their existing endpoints and receives 403 here.
+No recipient identifier or raw transcript is included. Old payments and the
+standalone mock may have no stored evaluation, which the UI marks unavailable.

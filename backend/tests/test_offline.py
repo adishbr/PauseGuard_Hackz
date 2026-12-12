@@ -77,6 +77,7 @@ try:
         '/api/v2/payments', '/api/v2/payments/{payment_id}',
         '/api/v2/payments/{payment_id}/events',
         '/api/v2/payments/{payment_id}/risk',
+        '/api/v2/payments/{payment_id}/guardian-review',
         '/api/v2/payments/{payment_id}/evidence',
         '/api/v2/payments/{payment_id}/warning/acknowledge',
         '/api/v2/payments/{payment_id}/step-up/verify',

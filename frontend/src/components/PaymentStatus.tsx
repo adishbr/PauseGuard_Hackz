@@ -32,6 +32,7 @@ import { getOrCreateRetryKey } from "../utils/timeoutGuidance.ts";
 import { Icon } from "./Icon.tsx";
 import { PaymentHistoryRow } from "./PaymentHistoryRow.tsx";
 import { PaymentSteps } from "./PaymentSteps.tsx";
+import { GuardianReviewDetails } from "./GuardianReviewDetails.tsx";
 import { RiskBreakdown } from './RiskBreakdown.tsx'
 import { TimeoutGuidanceCard } from "./TimeoutGuidanceCard.tsx";
 
@@ -714,6 +715,9 @@ export function PaymentStatus({
           </div>
         )}
 
+        {role === "guardian" && payment && !disconnected && !pendingCheck && (
+          <GuardianReviewDetails key={token + payment.id} token={token} id={payment.id} locale={locale} />
+        )}
         {paymentDetails && !isPayerFallback && (
           <RiskBreakdown token={token} payment={paymentDetails} locale={locale} />
         )}

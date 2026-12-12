@@ -136,6 +136,22 @@ class DurablePaymentEngine:
     def get_network_edges(self) -> tuple:
         return DurablePaymentEngine._shared_network_edges
 
+    def get_guardian_review_details(self, actor: TrustedActorContext, payment_id: str) -> dict:
+        """Expanded review details only for the currently assigned Guardian."""
+        if UserRole.GUARDIAN not in actor.roles:
+            raise HTTPException(status_code=403, detail="Assigned Guardian access required")
+        record = self.session.query(Payment).filter(Payment.id == payment_id).one_or_none()
+        if record is None or str(record.assigned_guardian_id) != str(actor.user_id):
+            raise HTTPException(status_code=403, detail="Assigned Guardian access required")
+        return {
+            "payment_id": payment_id,
+            "amount_paise": record.amount_paise,
+            "purpose": record.purpose,
+            "risk_score": record.risk_score,
+            "reason_codes": list(record.reason_codes or []),
+            "evaluation": record.evaluation,
+        }
+
     def get_payer_evaluation(self, actor: TrustedActorContext, payment_id: str) -> Optional[dict]:
         return self.session.query(Payment.evaluation).filter(
             Payment.id == payment_id, Payment.payer_id == actor.user_id

@@ -964,6 +964,16 @@ export function createMockApi(clock: () => number = Date.now) {
         expire(record)
         return snapshot(record, actor.role)
       }
+      if (method === 'GET' && action === 'guardian-review') {
+        if (actor.role !== 'guardian' || actor.id !== record.guardian || !assigned(record)) {
+          throw new MockError(403, 'Assigned Guardian access required')
+        }
+        return {
+          payment_id: payment.id, amount_paise: payment.amount_paise,
+          purpose: payment.purpose, risk_score: payment.risk_score,
+          reason_codes: payment.reason_codes, evaluation: null,
+        }
+      }
       if (method === 'GET' && action === 'events') {
         expire(record)
         if (actor.role === 'guardian') {

@@ -84,6 +84,16 @@ def test_durable_sqlite_timeout_zero_debit_late_approval_and_idempotent_retry():
     assert guardian.status_code == 200
     assert "evaluation" not in guardian.json()
     assert "risk_score" not in guardian.json()
+    review_path = f"/api/v2/payments/{created['id']}/guardian-review"
+    review = client.get(review_path, headers=g_headers)
+    assert review.status_code == 200, review.text
+    assert review.json()["amount_paise"] == created["amount_paise"]
+    assert review.json()["purpose"] == created["purpose"]
+    assert review.json()["evaluation"] == risk["evaluation"]
+    assert "beneficiary_id" not in review.json()
+    assert client.get(review_path, headers=p_headers).status_code == 403
+    assert client.get(review_path).status_code == 401
+
 
 
     # Backdate guardian_deadline in SQLite so server_now >= guardian_deadline
